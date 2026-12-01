@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+case "$1" in
+remove|purge)
+    rm -rf /var/db/ipad-bootloader
+    rm -f /var/run/ipad-boot.status /var/run/ipad-boot.stop /etc/ipad-bootloader.conf.new
+    rmdir /usr/share/ipad-bootloader 2>/dev/null
+    [ "$1" != purge ] || rm -f /var/log/ipad-bootloader.log
+    sync
+    ;;
+esac
+exit 0

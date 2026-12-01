@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Removal gives the home screen and the services of the disable list back,
+# and stops the rescue console; an upgrade changes nothing.
+case "$1" in
+remove|deconfigure)
+    /usr/libexec/ipad-boot disable || true
+    launchctl unload /Library/LaunchDaemons/local.ipad-bootloader.plist 2>/dev/null || true
+    sync
+    ;;
+esac
+exit 0

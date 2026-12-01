@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# A first installation enables bootloader mode: the services of the disable
+# list stop now, and from the next restart iOS starts headless and starts
+# Linux. An upgrade keeps the mode that was set; when it is on, enabling
+# again covers jobs added to the list.
+[ "$1" = configure ] || exit 0
+chown root:wheel /usr/libexec/ipad-boot /Library/LaunchDaemons/local.ipad-bootloader.plist \
+    /Library/LaunchDaemons/local.ipad-bootloader.console.plist /etc/ipad-bootloader.conf \
+    /usr/share/ipad-bootloader/disable.list
+chmod 755 /usr/libexec/ipad-boot
+chmod 644 /Library/LaunchDaemons/local.ipad-bootloader.plist \
+    /Library/LaunchDaemons/local.ipad-bootloader.console.plist /etc/ipad-bootloader.conf \
+    /usr/share/ipad-bootloader/disable.list
+mkdir -p /var/db/ipad-bootloader
+enabled=no
+while IFS='= ' read -r key value; do
+    [ "$key" != enabled ] || enabled=$value
+done < /etc/ipad-bootloader.conf
+if [ -z "$2" ] || [ "$enabled" = yes ]; then
+    /usr/libexec/ipad-boot enable || true
+fi
+sync
+exit 0

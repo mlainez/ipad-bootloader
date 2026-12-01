@@ -1,0 +1,150 @@
+# Design
+
+## Pieces
+
+| Path on the iPad | From | Role |
+|---|---|---|
+| `/usr/libexec/ipad-boot`, `/usr/bin/ipad-boot` (link) | `common/ipad-boot.c`, `common/bootlogic.c` | daemon, console and CLI |
+| `/Library/LaunchDaemons/local.ipad-bootloader.plist` | `ipad1/` | `ipad-boot daemon` once at boot (RunAtLoad, not KeepAlive) |
+| `/Library/LaunchDaemons/local.ipad-bootloader.console.plist` | `ipad1/` | `ipad-boot console`, KeepAlive, throttled to 10 s |
+| `/etc/ipad-bootloader.conf` | `ipad1/ipad-bootloader.conf` | configuration (conffile) |
+| `/usr/share/ipad-bootloader/disable.list` | `ipad1/disable.list` | launchd jobs that bootloader mode disables |
+| `/var/db/ipad-bootloader/state` | written | failure count, last automatic start, used request token |
+| `/var/run/ipad-boot.status` | written | current mode and reason |
+| `/var/run/ipad-boot.stop` | `ipad-boot stop` | ends the escape window in bootloader mode |
+| `/var/log/ipad-bootloader.log` | written | timestamped lines (UTC), appended |
+
+`common/` holds what does not depend on the iPad model; `ipad1/device.h`
+names the console device, the disable list's path and the helpers to look
+for, so that an iPad 2 part adds `ipad2/` beside it.
+
+## Configuration
+
+`/etc/ipad-bootloader.conf`, `key=value` per line, blanks around both
+trimmed, `#` comments; unknown keys, lines without `=` and values that do not
+parse are ignored and the key keeps its default.
+
+| Key | Default | |
+|---|---|---|
+| `enabled` | no (`yes` as shipped) | only `yes` enables |
+| `helper` | none | absolute path; none means bootloader mode |
+| `window` | 15 | seconds, at most 3600 |
+| `min_uptime` | 180 | seconds |
+| `max_failures` | 3 | at least 1 |
+
+The file is shipped with an empty `helper=`; `ipad-boot enable` (run by the
+first installation) sets the first present of
+`/usr/libexec/nerves-ipad1-helper` and `/usr/libexec/k48ap-buildroot-helper`.
+Since the shipped file does not change between versions, dpkg keeps the
+edited one on upgrades without asking.
+
+## State and the failure counter
+
+`/var/db/ipad-bootloader/state` holds `failures`, `last_start` (epoch seconds
+of the last automatic start, when one is pending evaluation) and
+`used_token`. It is rewritten through a temporary file, fsync and rename,
+then `sync()`: the helper puts iOS to sleep right after.
+
+At each boot, a pending `last_start` is evaluated and cleared: iOS back less
+than `min_uptime` seconds later (or earlier than it: the clock went back)
+counts one failure; later resets the count. A start whose helper returns an
+error also counts one, at once. A request for bootloader mode resets the
+count: Linux ran to ask for it. `ipad-boot boot` and `ipad-boot reset` set
+it to 0.
+
+## One-shot requests ("reboot to bootloader")
+
+Every reset goes through the boot ROM and iOS, so Linux leaves a request
+that the daemon reads before anything else. It runs `<helper> request` and
+reads the first line of its standard output:
+
+| Output | Meaning |
+|---|---|
+| empty | no request |
+| `bootloader` | bootloader mode, once (the helper clears the request) |
+| `bootloader TOKEN` | bootloader mode once per TOKEN ([A-Za-z0-9._-], at most 64): for a request iOS cannot clear, such as a file on Linux's ext4 |
+| anything else | logged, ignored |
+
+A TOKEN equal to `used_token` is ignored; a new one is recorded there. Exit
+status 64 (the launchers' "unknown command") means the helper has no
+requests; any other non-zero status is logged and ignored.
+
+The launchers' helpers do not have `request` yet; until they do, the daemon
+logs that and goes on. The intended sources are `ipad_boot_next=bootloader`
+in the Nerves firmware environment (cleared by the helper) and
+`/boot/next` (`bootloader <random token>`) on the Buildroot ext4, read
+through the helper's ext4 reader.
+
+## Decision order
+
+1. `enabled` is not `yes`: exit (status `disabled`).
+2. Remove a stale stop file; evaluate the previous start; ask for a request;
+   save the state.
+3. A bootloader request, `failures >= max_failures`, or no helper: bootloader
+   mode.
+4. Escape window: check for the stop file, then once a second for `window`
+   seconds; the file means bootloader mode.
+5. Record `last_start`, run `<helper> boot`, log its exit status.
+
+Bootloader mode does nothing more: iOS stays up, headless, with SSH and the
+serial console.
+
+## Headless iOS
+
+`ipad-boot enable` runs `launchctl unload -w` on each job of the disable
+list whose plist exists in `/System/Library/LaunchDaemons`: launchd stops it
+and writes `<label> Disabled=true` into
+`/private/var/db/launchd.db/com.apple.launchd/overrides.plist`, so it stays
+off at the next boots. It loads the console job with `-w` and sets
+`enabled=yes`. `ipad-boot disable` runs `launchctl load -w` on the same jobs
+in reverse order (SpringBoard last), sets `enabled=no` and unloads the
+console job with `-w`. Apple's plists are never moved or edited.
+
+The list, measured on the iPad 1 as safe to stop: SpringBoard, BTServer,
+CommCenter and CommCenterClassic, mediaserverd, mediaremoted, locationd,
+imagent, apsd, iapd and aggregated. What stays: launchd, the Absinthe
+untether, wifid, wifiFirmwareLoader, configd, notifyd, syslogd, powerd,
+mDNSResponder, fseventsd, fairplayd, UserEventAgent, lockdownd, keybagd and
+sshd. `label_protected()` refuses those names in the list at run time, and
+`scripts/test` checks the list against them independently.
+
+The overrides entries stay in launchd's database after the package is
+removed, set back to enabled (and the console job's to disabled).
+
+Without SpringBoard, nothing declares the boot complete to the power
+manager, and iOS refuses every sleep request (`IOPMSleepSystem` returns
+`kIOReturnNotPermitted`, 0xe00002e2): k48ap-hold could then never hand over
+to Linux. Before it starts the helper, `ipad-boot` sets the property
+`System Boot Complete` on `IOPMrootDomain`, as SpringBoard does at the end of
+a normal boot. k48ap-hold itself retries a refused sleep a few times, then
+takes its wake hook out again and exits with an error, so nothing it staged
+can start on a later wake.
+
+## Serial console
+
+The dock connector's serial pins reach the iAP UART, `/dev/tty.iap`, which
+iapd owns; with iapd disabled, `ipad-boot console` opens it (without waiting
+for carrier), sets 9600 8N1 with no flow control and modem lines ignored,
+canonical input with echo and signals, CR to NL on input and NL to CR NL on
+output, flushes it, makes it the controlling terminal (setsid, TIOCSCTTY),
+prints a banner and runs `/bin/bash -l` (or `/bin/sh`). bash's line editor
+switches the line to raw input itself. When the shell exits, launchd starts
+the console again; when the UART cannot be opened, it waits 10 s first.
+
+The termios structure and ioctl numbers are Darwin's 32-bit ones, written
+by hand (`struct termios` is 44 bytes; TIOCGETA `0x402c7413`, TIOCSETA
+`0x802c7414`, TIOCSCTTY `0x20007461`).
+
+## Build constraints
+
+As for the launchers: clang `-target armv7-apple-ios5.0 -marm`, cctools'
+ld64, ldid, a link-only libSystem stub, `ios/lib/start.s` as the entry, and
+extern declarations written by hand (no SDK). The A4 has no divide
+instruction and no division helper is linked: decimal output uses
+`snprintf` or subtraction (`decimal()`), and `scripts/build-ios` fails when
+an object needs a division helper. Log lines are written whole with
+`write()`.
+
+`prebuilt/SOURCES` is the digest of the sources (`scripts/sources-digest`);
+`scripts/test` fails when it is stale, and with the toolchain configured,
+rebuilds `ipad-boot` and requires the same bytes and a warning-free build.

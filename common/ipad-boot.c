@@ -1,0 +1,657 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* ipad-boot: iOS as a headless boot loader for Linux.
+ *
+ *   daemon   run by launchd at boot (local.ipad-bootloader): unless the
+ *            configuration disables it, a one-shot request, the failure
+ *            count or the stop file during the escape window keep iOS up in
+ *            bootloader mode; otherwise the helper's "boot" starts Linux
+ *   console  run by launchd, kept alive (local.ipad-bootloader.console): a
+ *            root login shell on the dock UART
+ *   status   configuration, state, mode and the end of the log
+ *   stop     keep iOS up: ends the daemon's escape window in bootloader mode
+ *   boot     reset the failure count and start Linux now
+ *   reset    reset the failure count and forget the used request token
+ *   enable   headless iOS and automatic start from the next restart
+ *   disable  the normal home screen from the next restart
+ *
+ * The decisions are in bootlogic.c. Log lines go out with write(), whole,
+ * so that none is lost or split at an exec. Nothing here divides: the A4
+ * has no divide instruction and no helper is linked. */
+#include "bootlogic.h"
+#include "device.h"
+
+typedef long time_t;
+struct tm {
+    int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
+    long tm_gmtoff;
+    char *tm_zone;
+};
+/* Darwin's termios: tcflag_t and speed_t are unsigned long, NCCS is 20. */
+struct termios {
+    unsigned long c_iflag, c_oflag, c_cflag, c_lflag;
+    unsigned char c_cc[20];
+    unsigned long c_ispeed, c_ospeed;
+};
+_Static_assert(sizeof(struct termios) == 44, "Darwin's 32-bit struct termios");
+typedef __builtin_va_list va_list;
+
+extern long read(int, void *, size_t), write(int, const void *, size_t);
+extern int open(const char *, int, ...), close(int), fsync(int), unlink(const char *);
+extern int rename(const char *, const char *), mkdir(const char *, unsigned short), chdir(const char *);
+extern long long lseek(int, long long, int);
+extern int fork(void), waitpid(int, int *, int), pipe(int[2]), dup2(int, int), setsid(void);
+extern int execve(const char *, char *const[], char *const[]);
+extern int ioctl(int, unsigned long, ...), fcntl(int, int, ...);
+extern unsigned sleep(unsigned);
+extern void sync(void), _exit(int);
+extern time_t time(time_t *);
+extern struct tm *gmtime_r(const time_t *, struct tm *);
+extern int snprintf(char *, size_t, const char *, ...), vsnprintf(char *, size_t, const char *, va_list);
+extern int strcmp(const char *, const char *);
+extern int *__error(void);
+
+#define O_RDONLY 0x0000
+#define O_WRONLY 0x0001
+#define O_RDWR 0x0002
+#define O_NONBLOCK 0x0004
+#define O_APPEND 0x0008
+#define O_CREAT 0x0200
+#define O_TRUNC 0x0400
+#define O_NOCTTY 0x20000
+#define F_SETFL 4
+#define EINTR 4
+#define EEXIST 17
+#define TIOCGETA 0x402c7413UL
+#define TIOCSETA 0x802c7414UL
+#define TIOCFLUSH 0x80047410UL
+#define TIOCSCTTY 0x20007461UL
+
+#define LOG "/var/log/ipad-bootloader.log"
+#define CONF "/etc/ipad-bootloader.conf"
+#define STATE_DIR "/var/db/ipad-bootloader"
+#define STATE STATE_DIR "/state"
+#define STOP "/var/run/ipad-boot.stop"
+#define STATUS "/var/run/ipad-boot.status"
+#define LAUNCHCTL "/bin/launchctl"
+#define CONSOLE_PLIST "/Library/LaunchDaemons/local.ipad-bootloader.console.plist"
+#define LIST_MAX 64
+#define TAIL_LINES 10
+#define PATH_ENV "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+static char text[TEXT_MAX], edited[TEXT_MAX];
+
+static size_t length_of(const char *s)
+{
+    size_t n = 0;
+    while (s[n])
+        ++n;
+    return n;
+}
+
+static void out(const char *s) { write(1, s, length_of(s)); }
+
+/* One timestamped line in the log; also on standard output when echo. */
+static void note_v(int echo, const char *format, va_list args)
+{
+    char line[512];
+    struct tm tm;
+    time_t now = time(0);
+    int at = 0, n, fd;
+    if (gmtime_r(&now, &tm))
+        at = snprintf(line, sizeof(line), "%04d-%02d-%02dT%02d:%02d:%02dZ ", tm.tm_year + 1900, tm.tm_mon + 1,
+                      tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    if (at < 0)
+        at = 0;
+    n = vsnprintf(line + at, sizeof(line) - 1 - (size_t)at, format, args);
+    if (n < 0)
+        n = 0;
+    if ((size_t)at + (size_t)n > sizeof(line) - 2)
+        n = (int)(sizeof(line) - 2 - (size_t)at);
+    line[at + n] = '\n';
+    fd = open(LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        write(fd, line, (size_t)(at + n + 1));
+        close(fd);
+    }
+    if (echo)
+        write(1, line + at, (size_t)n + 1);
+}
+
+static void note(const char *format, ...)
+{
+    va_list args;
+    __builtin_va_start(args, format);
+    note_v(0, format, args);
+    __builtin_va_end(args);
+}
+
+/* Logged and printed: what a command run by hand does. */
+static void say(const char *format, ...)
+{
+    va_list args;
+    __builtin_va_start(args, format);
+    note_v(1, format, args);
+    __builtin_va_end(args);
+}
+
+static int exists(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+        return 0;
+    close(fd);
+    return 1;
+}
+
+/* The file's text, NUL-terminated, into buffer; its length, or -1. */
+static long read_text(const char *path, char *buffer, size_t size)
+{
+    int fd = open(path, O_RDONLY);
+    size_t n = 0;
+    long r;
+    if (fd < 0)
+        return -1;
+    while (n < size - 1 && (r = read(fd, buffer + n, size - 1 - n)) > 0)
+        n += (size_t)r;
+    close(fd);
+    buffer[n] = 0;
+    return (long)n;
+}
+
+/* Replaces path with data through a synced temporary file. */
+static int write_file(const char *path, const char *data, size_t n)
+{
+    char temporary[256];
+    int fd, ok;
+    snprintf(temporary, sizeof(temporary), "%s.new", path);
+    fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return -1;
+    ok = write(fd, data, n) == (long)n && fsync(fd) == 0;
+    ok = close(fd) == 0 && ok && rename(temporary, path) == 0;
+    if (!ok)
+        unlink(temporary);
+    sync();
+    return ok ? 0 : -1;
+}
+
+static void load_config(struct config *c)
+{
+    long n = read_text(CONF, text, sizeof(text));
+    config_parse(c, text, n < 0 ? 0 : (size_t)n);
+}
+
+static void load_state(struct state *s)
+{
+    long n = read_text(STATE, text, sizeof(text));
+    state_parse(s, text, n < 0 ? 0 : (size_t)n);
+}
+
+static int save_state(const struct state *s)
+{
+    char buffer[256];
+    size_t n = state_format(s, buffer, sizeof(buffer));
+    if (mkdir(STATE_DIR, 0755) && *__error() != EEXIST)
+        return -1;
+    if (!n || write_file(STATE, buffer, n)) {
+        note("cannot write %s", STATE);
+        return -1;
+    }
+    return 0;
+}
+
+static void set_status(const char *mode, const char *reason)
+{
+    char buffer[256];
+    int n = snprintf(buffer, sizeof(buffer), "mode=%s\nreason=%s\nsince=%ld\n", mode, reason, (long)time(0));
+    if (n > 0 && (size_t)n < sizeof(buffer))
+        write_file(STATUS, buffer, (size_t)n);
+}
+
+/* Runs args[0] with args and the PATH environment; its standard output goes
+ * to capture when given (at most size - 1 bytes kept, NUL-terminated), else
+ * to the log, as does its standard error. Its exit status, or -1. */
+static int run(char *const args[], char *capture, size_t size)
+{
+    char *env[] = {PATH_ENV, 0};
+    int log = open(LOG, O_WRONLY | O_CREAT | O_APPEND, 0644), fds[2] = {-1, -1}, child, status = 0, r;
+    size_t n = 0;
+    if (capture && pipe(fds)) {
+        if (log >= 0)
+            close(log);
+        return -1;
+    }
+    child = fork();
+    if (child == 0) {
+        int null = open("/dev/null", O_RDONLY);
+        if (null >= 0)
+            dup2(null, 0);
+        if (log >= 0) {
+            dup2(log, 1);
+            dup2(log, 2);
+        }
+        if (capture)
+            dup2(fds[1], 1);
+        execve(args[0], args, env);
+        _exit(127);
+    }
+    if (capture) {
+        char discard[256];
+        close(fds[1]);
+        while (child > 0) {
+            long got = n < size - 1 ? read(fds[0], capture + n, size - 1 - n) : read(fds[0], discard, sizeof(discard));
+            if (got > 0 && n < size - 1)
+                n += (size_t)got;
+            else if (got == 0 || (got < 0 && *__error() != EINTR))
+                break;
+        }
+        capture[n] = 0;
+        close(fds[0]);
+    }
+    if (log >= 0)
+        close(log);
+    if (child < 0)
+        return -1;
+    while ((r = waitpid(child, &status, 0)) < 0 && *__error() == EINTR)
+        ;
+    if (r != child || (status & 0x7f))
+        return -1;
+    return (status >> 8) & 0xff;
+}
+
+extern void *IOServiceMatching(const char *);
+extern unsigned IOServiceGetMatchingService(unsigned, void *);
+extern int IORegistryEntrySetCFProperty(unsigned, const void *, const void *);
+extern int IOObjectRelease(unsigned);
+extern const void *CFStringCreateWithCString(const void *, const char *, unsigned);
+extern void CFRelease(const void *);
+
+/* The power manager refuses to sleep (kIOReturnNotPermitted) until the
+ * system's boot is declared complete, which SpringBoard does at the end of a
+ * normal boot; with SpringBoard disabled the bootloader declares it, or
+ * k48ap-hold's sleep, and so the start of Linux, never happens. */
+static void boot_complete(void)
+{
+    unsigned root = IOServiceGetMatchingService(0, IOServiceMatching("IOPMrootDomain"));
+    const void *key = CFStringCreateWithCString(0, "System Boot Complete", 0x08000100U);
+    const void *value = CFStringCreateWithCString(0, "yes", 0x08000100U);
+    int r = root && key && value ? IORegistryEntrySetCFProperty(root, key, value) : -1;
+    note("power manager: system boot complete (%d)", r);
+    if (key)
+        CFRelease(key);
+    if (value)
+        CFRelease(value);
+    if (root)
+        IOObjectRelease(root);
+}
+
+static int helper_boot(const char *helper)
+{
+    int status;
+    char *args[] = {(char *)helper, "boot", 0};
+    boot_complete();
+    note("starting Linux: %s boot", helper);
+    status = run(args, 0, 0);
+    note("%s boot: exit status %d", helper, status);
+    return status;
+}
+
+static int daemon_run(void)
+{
+    struct config c;
+    struct state s;
+    enum request request = REQUEST_NONE;
+    enum mode mode;
+    const char *reason;
+    char answer[128];
+    unsigned failures;
+
+    load_config(&c);
+    if (!c.enabled) {
+        note("daemon: not enabled in " CONF "; nothing to do");
+        set_status("disabled", "enabled is not yes in " CONF);
+        return 0;
+    }
+    /* A stop file left from before this boot does not count. */
+    unlink(STOP);
+    load_state(&s);
+    failures = s.failures;
+    state_evaluate(&s, &c, (long long)time(0));
+    if (s.failures > failures)
+        note("daemon: iOS is back less than %u s after the last automatic start: %u failed in a row", c.min_uptime,
+             s.failures);
+    if (c.helper[0]) {
+        char *args[] = {c.helper, "request", 0};
+        int status = run(args, answer, sizeof(answer));
+        if (status == 64) {
+            note("daemon: %s has no one-shot requests", c.helper);
+        } else if (status != 0) {
+            note("daemon: %s request: exit status %d; ignored", c.helper, status);
+        } else {
+            request = request_parse(&s, answer, length_of(answer));
+            if (request == REQUEST_REPLAYED)
+                note("daemon: request token %s was already used; ignored", s.used_token);
+            else if (request == REQUEST_UNKNOWN)
+                note("daemon: unknown request; ignored");
+            else if (request == REQUEST_BOOTLOADER)
+                note("daemon: one-shot request for bootloader mode");
+        }
+    }
+    save_state(&s);
+    mode = decide(&c, &s, request, &reason);
+    if (mode == MODE_BOOTLOADER) {
+        note("daemon: bootloader mode: %s (failures %u of %u)", reason, s.failures, c.max_failures);
+        set_status("bootloader", reason);
+        return 0;
+    }
+
+    set_status("window", "escape window open: ipad-boot stop keeps iOS up");
+    note("daemon: escape window of %u s; ipad-boot stop keeps iOS up", c.window);
+    for (unsigned i = 0;; i++) {
+        if (exists(STOP)) {
+            unlink(STOP);
+            note("daemon: bootloader mode: stopped in the escape window");
+            set_status("bootloader", "stopped in the escape window");
+            return 0;
+        }
+        if (i >= c.window)
+            break;
+        sleep(1);
+    }
+
+    state_started(&s, (long long)time(0));
+    if (save_state(&s)) {
+        set_status("bootloader", "the state file cannot be written");
+        return 1;
+    }
+    set_status("booting", "the helper is starting Linux");
+    if (helper_boot(c.helper)) {
+        state_boot_failed(&s);
+        save_state(&s);
+        note("daemon: bootloader mode: the helper did not start Linux (failures %u of %u)", s.failures,
+             c.max_failures);
+        set_status("bootloader", "the helper did not start Linux");
+        return 1;
+    }
+    set_status("linux", "the helper started Linux");
+    return 0;
+}
+
+/* The dock UART as a terminal for an interactive shell: 8N1 at
+ * CONSOLE_BAUD, no flow control (the dock has no handshake lines), modem
+ * lines ignored, canonical input with echo and signals, CR to NL in and NL
+ * to CR NL out; bash's line editor switches to raw input itself. */
+static int console_tty(int fd)
+{
+    struct termios t;
+    if (ioctl(fd, TIOCGETA, &t))
+        return -1;
+    t.c_iflag = 0x0002 | 0x0100 | 0x0200 | 0x2000; /* BRKINT ICRNL IXON IMAXBEL */
+    t.c_oflag = 0x0001 | 0x0002;                   /* OPOST ONLCR */
+    t.c_cflag = 0x0300 | 0x0800 | 0x4000 | 0x8000; /* CS8 CREAD HUPCL CLOCAL */
+    /* ECHOKE ECHOE ECHOK ECHO ECHOCTL ISIG ICANON IEXTEN */
+    t.c_lflag = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040 | 0x0080 | 0x0100 | 0x0400;
+    for (unsigned i = 0; i < sizeof(t.c_cc); i++)
+        t.c_cc[i] = 0xff; /* _POSIX_VDISABLE */
+    t.c_cc[0] = 0x04;      /* VEOF ^D */
+    t.c_cc[3] = 0x7f;      /* VERASE DEL */
+    t.c_cc[4] = 0x17;      /* VWERASE ^W */
+    t.c_cc[5] = 0x15;      /* VKILL ^U */
+    t.c_cc[6] = 0x12;      /* VREPRINT ^R */
+    t.c_cc[8] = 0x03;      /* VINTR ^C */
+    t.c_cc[9] = 0x1c;      /* VQUIT ^\ */
+    t.c_cc[10] = 0x1a;     /* VSUSP ^Z */
+    t.c_cc[12] = 0x11;     /* VSTART ^Q */
+    t.c_cc[13] = 0x13;     /* VSTOP ^S */
+    t.c_cc[14] = 0x16;     /* VLNEXT ^V */
+    t.c_cc[15] = 0x0f;     /* VDISCARD ^O */
+    t.c_cc[16] = 1;        /* VMIN */
+    t.c_cc[17] = 0;        /* VTIME */
+    t.c_cc[18] = 0x14;     /* VSTATUS ^T */
+    t.c_ispeed = t.c_ospeed = CONSOLE_BAUD;
+    if (ioctl(fd, TIOCSETA, &t))
+        return -1;
+    int both = 3; /* FREAD | FWRITE */
+    ioctl(fd, TIOCFLUSH, &both);
+    return 0;
+}
+
+static int console(void)
+{
+    static const char banner[] = "\r\n\r\nipad-bootloader rescue console on " DEVICE_NAME
+                                 " (" CONSOLE_TTY ", 9600 8N1); try: ipad-boot status\r\n";
+    char *env[] = {PATH_ENV, "HOME=/var/root", "SHELL=/bin/bash", "TERM=vt100", "USER=root", "LOGNAME=root", 0};
+    char *bash[] = {"bash", "-l", 0}, *sh[] = {"sh", "-l", 0};
+    /* O_NONBLOCK: the open does not wait for carrier; cleared below. */
+    int fd = open(CONSOLE_TTY, O_RDWR | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) {
+        note("console: cannot open " CONSOLE_TTY " (error %d); is iapd still running?", *__error());
+        sleep(10);
+        return 1;
+    }
+    if (console_tty(fd))
+        note("console: cannot set up " CONSOLE_TTY " (error %d)", *__error());
+    fcntl(fd, F_SETFL, 0);
+    /* launchd's jobs may already lead their session: setsid fails then, and
+     * the terminal can still become the controlling one. */
+    setsid();
+    if (ioctl(fd, TIOCSCTTY, 0))
+        note("console: " CONSOLE_TTY " is not the controlling terminal (error %d)", *__error());
+    dup2(fd, 0);
+    dup2(fd, 1);
+    dup2(fd, 2);
+    if (fd > 2)
+        close(fd);
+    write(1, banner, sizeof(banner) - 1);
+    chdir("/var/root");
+    execve("/bin/bash", bash, env);
+    execve("/bin/sh", sh, env);
+    note("console: no shell (error %d)", *__error());
+    sleep(10);
+    return 1;
+}
+
+/* The last TAIL_LINES lines of the log. */
+static void show_log(void)
+{
+    int fd = open(LOG, O_RDONLY), lines = 0;
+    long long end;
+    long n = 0, r, start;
+    if (fd < 0) {
+        out("log: none yet\n");
+        return;
+    }
+    end = lseek(fd, 0, 2);
+    lseek(fd, end > (long long)(sizeof(text) - 1) ? end - (long long)(sizeof(text) - 1) : 0, 0);
+    while ((size_t)n < sizeof(text) - 1 && (r = read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0)
+        n += r;
+    close(fd);
+    start = n;
+    while (start > 0 && lines <= TAIL_LINES)
+        if (text[--start] == '\n' && start != n - 1)
+            ++lines;
+    if (lines > TAIL_LINES)
+        ++start;
+    out("log (" LOG "):\n");
+    write(1, text + start, (size_t)(n - start));
+}
+
+static int status(void)
+{
+    struct config c;
+    struct state s;
+    char line[400];
+    long n;
+    load_config(&c);
+    load_state(&s);
+    snprintf(line, sizeof(line), "config (" CONF "): enabled=%s helper=%s window=%u min_uptime=%u max_failures=%u\n",
+             c.enabled ? "yes" : "no", c.helper[0] ? c.helper : "(none)", c.window, c.min_uptime, c.max_failures);
+    out(line);
+    if (s.started)
+        snprintf(line, sizeof(line), "state: failures=%u last_start=%ld used_token=%s\n", s.failures,
+                 (long)s.last_start, s.used_token[0] ? s.used_token : "(none)");
+    else
+        snprintf(line, sizeof(line), "state: failures=%u used_token=%s\n", s.failures,
+                 s.used_token[0] ? s.used_token : "(none)");
+    out(line);
+    n = read_text(STATUS, text, sizeof(text));
+    out("current (" STATUS "):\n");
+    out(n > 0 ? text : "mode=unknown (the daemon has not run since the last restart)\n");
+    show_log();
+    return 0;
+}
+
+static int stop(void)
+{
+    int fd = open(STOP, O_WRONLY | O_CREAT, 0644);
+    if (fd < 0) {
+        out("cannot create " STOP "\n");
+        return 1;
+    }
+    close(fd);
+    say("stop: the daemon stays in bootloader mode if its escape window is still open");
+    return 0;
+}
+
+static int boot(void)
+{
+    struct config c;
+    struct state s;
+    int code;
+    load_config(&c);
+    if (!c.helper[0]) {
+        out("no helper in " CONF "\n");
+        return 1;
+    }
+    load_state(&s);
+    s.failures = 0;
+    s.started = 0;
+    if (save_state(&s))
+        return 1;
+    say("boot: failures reset; starting Linux with %s boot", c.helper);
+    set_status("booting", "ipad-boot boot");
+    code = helper_boot(c.helper);
+    set_status(code ? "bootloader" : "linux", code ? "the helper did not start Linux" : "ipad-boot boot");
+    if (code)
+        say("boot: the helper did not start Linux (exit status %d); see its log", code);
+    return code ? 1 : 0;
+}
+
+static int reset(void)
+{
+    struct state s;
+    load_state(&s);
+    s.failures = 0;
+    s.used_token[0] = 0;
+    if (save_state(&s))
+        return 1;
+    say("reset: failures=0, used_token cleared");
+    return 0;
+}
+
+/* Sets key=value in the configuration file. */
+static int config_set(const char *key, const char *value)
+{
+    long n = read_text(CONF, text, sizeof(text));
+    size_t m = text_set(text, n < 0 ? 0 : (size_t)n, key, value, edited, sizeof(edited));
+    if (!m || write_file(CONF, edited, m)) {
+        say("cannot write %s", CONF);
+        return -1;
+    }
+    return 0;
+}
+
+/* launchctl verb -w path; 0 when it succeeded. */
+static int launchctl(const char *verb, const char *path)
+{
+    char *args[] = {LAUNCHCTL, (char *)verb, "-w", (char *)path, 0};
+    int code = run(args, 0, 0);
+    say("launchctl %s -w %s: %s", verb, path, code ? "failed" : "done");
+    return code ? 1 : 0;
+}
+
+/* launchctl verb -w on each listed job whose plist exists, in list order,
+ * or in reverse order when backwards. The number of failures. */
+static int each_listed(const char *verb, int backwards)
+{
+    static char labels[LIST_MAX][TOKEN_MAX + 1];
+    char path[256];
+    size_t at = 0, count = 0;
+    long n = read_text(DISABLE_LIST, text, sizeof(text));
+    int errors = 0;
+    if (n < 0) {
+        say("cannot read %s", DISABLE_LIST);
+        return 1;
+    }
+    while (count < LIST_MAX && list_next(text, (size_t)n, &at, labels[count], sizeof(labels[count]))) {
+        if (!labels[count][0])
+            say("%s: an invalid line is skipped", DISABLE_LIST);
+        else if (label_protected(labels[count]))
+            say("%s: %s must never be disabled; skipped", DISABLE_LIST, labels[count]);
+        else
+            ++count;
+    }
+    for (size_t k = 0; k < count; k++) {
+        snprintf(path, sizeof(path), SYSTEM_DAEMONS "%s.plist", labels[backwards ? count - 1 - k : k]);
+        if (exists(path))
+            errors += launchctl(verb, path);
+        else
+            note("%s: no %s; skipped", verb, path);
+    }
+    return errors;
+}
+
+static int enable(void)
+{
+    static const char *const helpers[] = HELPERS;
+    struct config c;
+    int errors;
+    load_config(&c);
+    if (config_set("enabled", "yes"))
+        return 1;
+    for (size_t i = 0; !c.helper[0] && i < sizeof(helpers) / sizeof(helpers[0]); i++)
+        if (exists(helpers[i])) {
+            if (config_set("helper", helpers[i]))
+                return 1;
+            say("enable: helper=%s", helpers[i]);
+            break;
+        }
+    load_config(&c);
+    if (!c.helper[0])
+        say("enable: no helper found; set helper= in " CONF);
+    errors = each_listed("unload", 0);
+    errors += launchctl("load", CONSOLE_PLIST);
+    say("enable: bootloader mode is on; from the next restart iOS starts without its user interface and "
+        "starts Linux after a %u s escape window", c.window);
+    return errors ? 1 : 0;
+}
+
+static int disable(void)
+{
+    int errors;
+    if (config_set("enabled", "no"))
+        return 1;
+    errors = each_listed("load", 1);
+    say("disable: bootloader mode is off; the home screen is back, and stays from the next restart");
+    /* Last: when run from the console, this ends the shell that runs it. */
+    errors += launchctl("unload", CONSOLE_PLIST);
+    return errors ? 1 : 0;
+}
+
+int main(int argc, char **argv)
+{
+    static const struct {
+        const char *name;
+        int (*run)(void);
+    } commands[] = {
+        {"daemon", daemon_run}, {"console", console}, {"status", status}, {"stop", stop},
+        {"boot", boot},         {"reset", reset},     {"enable", enable}, {"disable", disable},
+    };
+    if (argc == 2)
+        for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
+            if (!strcmp(argv[1], commands[i].name))
+                return commands[i].run();
+    out("usage: ipad-boot status|stop|boot|reset|enable|disable\n"
+        "       (daemon and console are run by launchd)\n");
+    return 64;
+}

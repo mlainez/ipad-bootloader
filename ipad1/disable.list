@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# launchd jobs that bootloader mode disables on the iPad1,1 (iOS 5.1.1),
+# one label per line: /System/Library/LaunchDaemons/<label>.plist.
+# `ipad-boot enable` unloads them with -w (launchd's overrides database),
+# `ipad-boot disable` loads them back; a label whose plist is missing is
+# skipped. Each was stopped at run time without harm to SSH, Wi-Fi or the
+# Linux start. scripts/test refuses the untether and the services that
+# keep iOS reachable here, and so does ipad-boot.
+com.apple.SpringBoard
+com.apple.BTServer
+com.apple.CommCenter
+com.apple.CommCenterClassic
+com.apple.mediaserverd
+com.apple.mediaremoted
+com.apple.locationd
+com.apple.imagent
+com.apple.apsd
+# iapd owns /dev/tty.iap, the dock UART that the rescue console uses.
+com.apple.iapd
+com.apple.aggregated

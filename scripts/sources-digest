@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# One SHA-256 over every file the prebuilt iOS program is built from.
+# prebuilt/SOURCES records it; scripts/test fails when they differ.
+set -eu
+cd "$(dirname "$0")/.."
+{ echo common/bootlogic.c; echo common/bootlogic.h; echo common/ipad-boot.c; echo ipad1/device.h;
+  echo ios/lib/start.s; echo scripts/build-ios; } |
+    LC_ALL=C sort | while read -r f; do sha256sum "$f"; done | sha256sum | cut -d' ' -f1

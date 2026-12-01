@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Build ipad-boot for iOS 5 into prebuilt (or OUT). Only needed after
+# changing its sources: scripts/build packages prebuilt as it is.
+#
+#   IOS_LD=.../arm-apple-darwin11-ld LDID=.../ldid scripts/build-ios [OUT]
+#
+# The same toolchain as nerves_system_ipad1_1's scripts/build-ios-programs:
+# Apple's ld64 for armv7 (https://github.com/tpoechtrager/cctools-port),
+# ldid (https://github.com/ProcursusTeam/ldid) and clang. iOS 5's SDK is not
+# used: the program is plain C with its own extern declarations, linked
+# against a link-only stub of libSystem, and starts at ios/lib/start.s (iOS
+# 5 executables have no crt1). The A4 has no divide instruction and no
+# division helper is linked: a variable division shows up here as an
+# undefined symbol, and the check below names it.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+[ ! -f local.conf ] || . ./local.conf
+: "${IOS_LD:?set IOS_LD to an arm-apple-darwin ld64 (local.conf)}"
+: "${LDID:?set LDID to ldid (local.conf)}"
+command -v clang >/dev/null || { echo "missing clang" >&2; exit 1; }
+out=${1:-$root/prebuilt}
+b=$(mktemp -d)
+trap 'rm -rf "$b"' EXIT
+mkdir -p "$out"
+target=(-target armv7-apple-ios5.0 -marm)
+cc=(clang "${target[@]}" -std=gnu11 -Os -Wall -Wextra -Werror -fno-stack-protector -fno-builtin -ffreestanding)
+ld=("$IOS_LD" -arch armv7 -iphoneos_version_min 5.0)
+# ld64 warns about a framework search path that does not exist on Linux.
+link() { "${ld[@]}" "$@" 2> >(grep -v -E "deprecated|directory not found for option" >&2); }
+# Legacy-iOS-Kit's ldid carries its libraries next to it.
+ldid() {
+    local lib
+    lib=$(dirname "$LDID")/lib
+    if [ -d "$lib" ]; then LD_LIBRARY_PATH=$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} "$LDID" "$@"; else "$LDID" "$@"; fi
+}
+
+# Link-only import stub; the real library is the one on the iPad.
+symbols=(_read _write _open _close _fsync _unlink _rename _mkdir _chdir _lseek _fork _waitpid _pipe _dup2 _setsid
+    _execve _ioctl _fcntl _sleep _sync __exit _exit _time _gmtime_r _snprintf _vsnprintf _strcmp _memcpy _memset
+    ___error dyld_stub_binder)
+for symbol in "${symbols[@]}"; do printf '.p2align 2\n.globl %s\n%s:\n.long 0\n' "$symbol" "$symbol"; done > "$b/libSystem.s"
+clang "${target[@]}" -c "$b/libSystem.s" -o "$b/libSystem.o"
+link -dylib -install_name /usr/lib/libSystem.B.dylib "$b/libSystem.o" -o "$b/libSystem.dylib"
+stub() { # name, install name, symbols...
+    local name=$1 install=$2; shift 2
+    for symbol in "$@"; do printf '.p2align 2\n.globl %s\n%s:\n.long 0\n' "$symbol" "$symbol"; done > "$b/$name.s"
+    clang "${target[@]}" -c "$b/$name.s" -o "$b/$name.o"
+    link -dylib -install_name "$install" "$b/$name.o" -o "$b/$name.dylib"
+}
+stub IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit _IOServiceMatching \
+    _IOServiceGetMatchingService _IORegistryEntrySetCFProperty _IOObjectRelease
+stub CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation _CFStringCreateWithCString \
+    _CFRelease
+
+clang "${target[@]}" -c ios/lib/start.s -o "$b/start.o"
+"${cc[@]}" -Icommon -Iipad1 -c common/bootlogic.c -o "$b/bootlogic.o"
+"${cc[@]}" -Icommon -Iipad1 -c common/ipad-boot.c -o "$b/ipad-boot.o"
+divides='^_*(aeabi_[iu]*l*div|aeabi_[iu]*l*divmod|aeabi_[iu]*l*mod|u?div[sdt]i3|u?mod[sdt]i3|udivmod[sdt]i4|divmod[sdt]i4)'
+for object in "$b/bootlogic.o" "$b/ipad-boot.o"; do
+    if llvm-nm -u "$object" | awk '{print $NF}' | grep -E "$divides"; then
+        echo "$(basename "$object") needs a division helper" >&2
+        exit 1
+    fi
+done
+link -pie -e start "$b/start.o" "$b/bootlogic.o" "$b/ipad-boot.o" "$b/libSystem.dylib" "$b/IOKit.dylib" \
+    "$b/CoreFoundation.dylib" -o "$out/ipad-boot"
+ldid -S "$out/ipad-boot"
+scripts/sources-digest > "$out/SOURCES"
+(cd "$out" && sha256sum ipad-boot)
