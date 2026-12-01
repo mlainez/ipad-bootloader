@@ -380,13 +380,15 @@ static int daemon_run(void)
 /* The dock UART as a terminal for an interactive shell: 8N1 at
  * CONSOLE_BAUD, no flow control (the dock has no handshake lines), modem
  * lines ignored, canonical input with echo and signals, CR to NL in and NL
- * to CR NL out; bash's line editor switches to raw input itself. */
+ * to CR NL out; bash's line editor switches to raw input itself. IXON stays
+ * off: the iAP UART driver rejects it, and TIOCSETA then fails as a whole
+ * (EINVAL). */
 static int console_tty(int fd)
 {
     struct termios t;
     if (ioctl(fd, TIOCGETA, &t))
         return -1;
-    t.c_iflag = 0x0002 | 0x0100 | 0x0200 | 0x2000; /* BRKINT ICRNL IXON IMAXBEL */
+    t.c_iflag = 0x0002 | 0x0100 | 0x2000; /* BRKINT ICRNL IMAXBEL */
     t.c_oflag = 0x0001 | 0x0002;                   /* OPOST ONLCR */
     t.c_cflag = 0x0300 | 0x0800 | 0x4000 | 0x8000; /* CS8 CREAD HUPCL CLOCAL */
     /* ECHOKE ECHOE ECHOK ECHO ECHOCTL ISIG ICANON IEXTEN */

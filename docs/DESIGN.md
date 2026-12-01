@@ -128,7 +128,9 @@ for carrier), sets 9600 8N1 with no flow control and modem lines ignored,
 canonical input with echo and signals, CR to NL on input and NL to CR NL on
 output, flushes it, makes it the controlling terminal (setsid, TIOCSCTTY),
 prints a banner and runs `/bin/bash -l` (or `/bin/sh`). bash's line editor
-switches the line to raw input itself. When the shell exits, launchd starts
+switches the line to raw input itself. The iAP UART driver rejects IXON
+(TIOCSETA then fails as a whole with EINVAL), so software flow control stays
+off. When the shell exits, launchd starts
 the console again; when the UART cannot be opened, it waits 10 s first.
 
 The termios structure and ioctl numbers are Darwin's 32-bit ones, written
