@@ -29,7 +29,7 @@ LaunchDaemon) and logs to `/var/log/ipad-bootloader.log`:
    keeps iOS up once; this is how Linux reboots "to the bootloader";
 4. after `max_failures` failed starts in a row (default 3), keeps iOS up
    instead of looping;
-5. otherwise opens the escape window (`window`, default 60 s) and starts
+5. otherwise opens the escape window (`window`, default 5 s) and starts
    Linux.
 
 When iOS stays up, `/var/run/ipad-boot.status` says why. See
@@ -62,8 +62,9 @@ with SpringBoard.
 
 - **Escape window**: `ipad-boot stop` during the window (over the serial
   console, or SSH if Wi-Fi is up by then) keeps iOS up for this boot. The
-  window (60 s by default) counts from the daemon's start, early at boot;
-  SSH over Wi-Fi is up about 37 s after power-on, so it is in time.
+  window (5 s by default) counts from the daemon's start, about 55 s after
+  power-on; the serial console is up a few seconds before, SSH only just.
+  Set `window` in `/etc/ipad-bootloader.conf` for a longer one.
 - **Failures**: three quick returns from Linux in a row keep iOS up by
   themselves; `ipad-boot reset` clears the count.
 - **From Linux**: a reboot with a `bootloader` request keeps iOS up once

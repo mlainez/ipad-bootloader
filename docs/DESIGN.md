@@ -28,7 +28,7 @@ parse are ignored and the key keeps its default.
 |---|---|---|
 | `enabled` | no (`yes` as shipped) | only `yes` enables |
 | `helper` | none | absolute path; none means bootloader mode |
-| `window` | 15 | seconds, at most 3600 |
+| `window` | 5 | seconds, at most 3600 |
 | `min_uptime` | 180 | seconds |
 | `max_failures` | 3 | at least 1 |
 

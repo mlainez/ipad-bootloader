@@ -36,7 +36,7 @@ static enum request ask(struct state *s, const char *answer) { return request_pa
 static void test_config(void)
 {
     struct config c = conf("");
-    CHECK(!c.enabled && !c.helper[0] && c.window == 60 && c.min_uptime == 180 && c.max_failures == 3);
+    CHECK(!c.enabled && !c.helper[0] && c.window == 5 && c.min_uptime == 180 && c.max_failures == 3);
     c = conf("enabled=yes\nhelper=/usr/libexec/nerves-ipad1-helper\nwindow=30\nmin_uptime=60\nmax_failures=5\n");
     CHECK(c.enabled && !strcmp(c.helper, "/usr/libexec/nerves-ipad1-helper"));
     CHECK(c.window == 30 && c.min_uptime == 60 && c.max_failures == 5);
@@ -44,11 +44,11 @@ static void test_config(void)
     c = conf("# comment\r\n  enabled = yes \r\ngarbage line\n=yes\nwindow=abc\nmin_uptime=-5\n"
              "max_failures=0\nunknown=1\nhelper = /bin/true");
     CHECK(c.enabled && !strcmp(c.helper, "/bin/true"));
-    CHECK(c.window == 60 && c.min_uptime == 180 && c.max_failures == 3);
+    CHECK(c.window == 5 && c.min_uptime == 180 && c.max_failures == 3);
     CHECK(!conf("enabled=YES\n").enabled && !conf("enabled=no\n").enabled && !conf("enabled=yes please\n").enabled);
     CHECK(!conf("# enabled=yes\n").enabled);
     CHECK(conf("window=99999\n").window == WINDOW_LIMIT && conf("window=0\n").window == 0);
-    CHECK(conf("window=12345678901\n").window == 60);
+    CHECK(conf("window=12345678901\n").window == 5);
     CHECK(!conf("helper=relative/path\n").helper[0]);
     CHECK(conf("enabled=no\nenabled=yes\n").enabled);
 }

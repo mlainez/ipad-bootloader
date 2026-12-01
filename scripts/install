@@ -47,7 +47,7 @@ echo "==> Installing $(basename "$deb")"
 sum=$(sha256sum "$deb" | cut -d' ' -f1)
 # A new file name each time: iOS kills programs replaced in place.
 "${ssh[@]}" "cat > /var/root/ipad-bootloader-$sum.deb" < "$deb"
-"${ssh[@]}" "openssl dgst -sha256 /var/root/ipad-bootloader-$sum.deb | grep -q $sum && dpkg -i /var/root/ipad-bootloader-$sum.deb; status=\$?; rm -f /var/root/ipad-bootloader-$sum.deb; sync; exit \$status"
+"${ssh[@]}" "openssl dgst -sha256 /var/root/ipad-bootloader-$sum.deb | grep -q $sum && dpkg -i --force-confdef --force-confold /var/root/ipad-bootloader-$sum.deb; status=\$?; rm -f /var/root/ipad-bootloader-$sum.deb; sync; exit \$status"
 "${ssh[@]}" '/usr/libexec/ipad-boot status' | sed 's/^/    /'
 echo "==> Done. Restart the iPad: it starts Linux after the escape window."
 echo "    To stay in iOS: ipad-boot stop during the window (SSH or the dock UART), or ipad-boot disable."

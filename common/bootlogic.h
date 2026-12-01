@@ -12,7 +12,7 @@ typedef __SIZE_TYPE__ size_t;
 
 #define HELPER_MAX 256
 #define TOKEN_MAX 64
-#define DEFAULT_WINDOW 60
+#define DEFAULT_WINDOW 5
 #define DEFAULT_MIN_UPTIME 180
 #define DEFAULT_MAX_FAILURES 3
 #define WINDOW_LIMIT 3600
