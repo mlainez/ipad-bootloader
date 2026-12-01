@@ -69,11 +69,10 @@ A TOKEN equal to `used_token` is ignored; a new one is recorded there. Exit
 status 64 (the launchers' "unknown command") means the helper has no
 requests; any other non-zero status is logged and ignored.
 
-The launchers' helpers do not have `request` yet; until they do, the daemon
-logs that and goes on. The intended sources are `ipad_boot_next=bootloader`
-in the Nerves firmware environment (cleared by the helper) and
-`/boot/next` (`bootloader <random token>`) on the Buildroot ext4, read
-through the helper's ext4 reader.
+The sources are `ipad_boot_next=bootloader` in the Nerves firmware
+environment (nerves_system_ipad1_1's helper, which clears it) and
+`/boot/next` (`bootloader <random token>`) on the Buildroot ext4
+(buildroot-apple's iPad 1 helper, through its ext4 reader).
 
 ## Decision order
 
