@@ -62,6 +62,7 @@ reads the first line of its standard output:
 |---|---|
 | empty | no request |
 | `bootloader` | bootloader mode, once (the helper clears the request) |
+| `poweroff` | iOS shuts down (`/sbin/halt`), once; a TOKEN may follow, as for `bootloader` |
 | `bootloader TOKEN` | bootloader mode once per TOKEN ([A-Za-z0-9._-], at most 64): for a request iOS cannot clear, such as a file on Linux's ext4 |
 | anything else | logged, ignored |
 
@@ -118,6 +119,18 @@ to Linux. Before it starts the helper, `ipad-boot` sets the property
 a normal boot. k48ap-hold itself retries a refused sleep a few times, then
 takes its wake hook out again and exits with an error, so nothing it staged
 can start on a later wake.
+
+## SSH over USB
+
+iOS tunnels TCP over its USB connection itself (usbmux, served by lockdownd,
+which stays running): a computer with usbmuxd connects to any port of the
+iPad over the cable, without pairing, and `scripts/usbmux-connect` makes that
+an SSH ProxyCommand. Current SSH clients refuse iOS 5's own host keys (RSA
+and DSA signed with SHA-1), so the postinst gives sshd an ed25519 one
+(OpenSSH 6.7 serves it): the key is made once, and `sshd_config` gains its
+`HostKey` line first only when the edited file passes `sshd -t`, the original
+kept as `sshd_config.ipad-bootloader`. launchd starts sshd for each
+connection, so nothing restarts. Removing the package leaves both in place.
 
 ## Serial console
 

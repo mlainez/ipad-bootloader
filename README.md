@@ -79,8 +79,20 @@ with SpringBoard.
   adapter is connected can be lost: press Enter. It runs in bootloader mode
   only, since iapd, which owns that UART, is disabled with it. Anyone with
   the dock connector gets a root shell without a password.
-- **SSH**: over Wi-Fi (the networks iOS already knows), or over USB through
-  lockdownd (`iproxy 2222 22`).
+- **SSH over the USB cable**: no Wi-Fi and no pairing needed. iOS tunnels
+  TCP over its USB connection (usbmux); the computer needs usbmuxd (built
+  into macOS; on Linux the `usbmuxd` package):
+
+  ```sh
+  ssh -o ProxyCommand="scripts/usbmux-connect 22" root@ipad
+  ```
+
+  or, with libimobiledevice's `iproxy`: `iproxy 2222 22`, then
+  `ssh -p 2222 root@localhost`. The password is the jailbreak's root
+  password (`alpine` unless it was changed: change it with `passwd`).
+  The package gives sshd an ed25519 host key, since current SSH clients
+  refuse iOS 5's own RSA and DSA keys (SHA-1).
+- **SSH over Wi-Fi**: on the networks iOS already knows.
 
 `ipad-boot status` shows the configuration, the state, the current mode and
 the end of the log; `ipad-boot boot` starts Linux now and resets the failure

@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""usbmux-connect [PORT]: standard input and output to TCP PORT (default 22) of the first
+iPad on USB, through usbmuxd (macOS has it; on Linux, the usbmuxd package). For SSH over
+the cable, with no Wi-Fi and no pairing:
+
+    ssh -o ProxyCommand="scripts/usbmux-connect 22" root@ipad
+"""
+import os
+import plistlib
+import select
+import socket
+import struct
+import sys
+
+port = int(sys.argv[1]) if len(sys.argv) > 1 else 22
+
+
+def msg(s, d):
+    body = plistlib.dumps(d)
+    s.sendall(struct.pack("<IIII", 16 + len(body), 1, 8, 1) + body)
+    n = struct.unpack("<IIII", s.recv(16))[0]
+    data = b""
+    while len(data) < n - 16:
+        data += s.recv(n - 16 - len(data))
+    return plistlib.loads(data)
+
+
+def mux():
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(os.environ.get("USBMUXD_SOCKET_ADDRESS", "/var/run/usbmuxd"))
+    return s
+
+
+base = {"ClientVersionString": "usbmux-connect", "ProgName": "usbmux-connect"}
+devs = [d for d in msg(mux(), dict(base, MessageType="ListDevices")).get("DeviceList", [])
+        if d["Properties"].get("ConnectionType") == "USB"]
+if not devs:
+    sys.exit("usbmux-connect: no iPad on USB (usbmuxd lists none)")
+s = mux()
+r = msg(s, dict(base, MessageType="Connect", DeviceID=devs[0]["DeviceID"], PortNumber=socket.htons(port)))
+if r.get("Number") != 0:
+    sys.exit("usbmux-connect: the iPad refused port %d (%s)" % (port, r))
+ins, out = sys.stdin.fileno(), sys.stdout.fileno()
+while True:
+    rd, _, _ = select.select([s, ins], [], [])
+    if s in rd:
+        data = s.recv(65536)
+        if not data:
+            break
+        while data:
+            data = data[os.write(out, data):]
+    if ins in rd:
+        data = os.read(ins, 65536)
+        if not data:
+            break
+        s.sendall(data)

@@ -13,6 +13,24 @@ chmod 644 /Library/LaunchDaemons/local.ipad-bootloader.plist \
     /Library/LaunchDaemons/local.ipad-bootloader.console.plist /etc/ipad-bootloader.conf \
     /usr/share/ipad-bootloader/disable.list
 mkdir -p /var/db/ipad-bootloader
+
+# sshd's own host keys are RSA and DSA signed with SHA-1, which current SSH
+# clients refuse; OpenSSH 6.7 also serves ed25519. The key is made once, and
+# sshd_config gains its HostKey line only when the edited file passes
+# sshd -t (the original is kept as sshd_config.ipad-bootloader). launchd
+# starts sshd for each connection, so the next one uses it.
+key=/etc/ssh/ssh_host_ed25519_key
+conf=/etc/ssh/sshd_config
+if [ -x /usr/bin/ssh-keygen ] && [ -f "$conf" ]; then
+    [ -f "$key" ] || /usr/bin/ssh-keygen -q -t ed25519 -N "" -f "$key" || true
+    if [ -f "$key" ] && ! grep -q "^HostKey $key\$" "$conf"; then
+        { echo "HostKey $key"; cat "$conf"; } > "$conf.new" &&
+            /usr/sbin/sshd -t -f "$conf.new" &&
+            { [ -f "$conf.ipad-bootloader" ] || cp -p "$conf" "$conf.ipad-bootloader"; } &&
+            chmod 644 "$conf.new" && mv "$conf.new" "$conf"
+        rm -f "$conf.new"
+    fi
+fi
 enabled=no
 while IFS='= ' read -r key value; do
     [ "$key" != enabled ] || enabled=$value
