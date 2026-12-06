@@ -18,6 +18,44 @@ connected by USB, stops the autoboot. iOS then stays reachable in bootloader
 mode: SSH over the USB cable (`scripts/ipad-ssh`) or Wi-Fi, and a root shell
 on the dock connector's UART.
 
+## Install
+
+What you need:
+
+- an `iPad1,1` on iOS 5.1.1 (9B206), jailbroken (Absinthe), with OpenSSH
+  installed from Cydia;
+- a computer running Linux or macOS with Python 3, OpenSSH and usbmuxd
+  (macOS has it; on Linux, the `usbmuxd` package), and the iPad's USB cable.
+
+Wi-Fi is not needed. Then, from a clone of this repository:
+
+```sh
+./install            # or ./install --ipsw FILE, with Apple's restore image
+```
+
+The installer talks to the iPad over the cable (usbmux) and goes step by
+step. Every step checks first and reports what it found; anything that
+changes the iPad is described and asked for, then verified. It can be run
+again at any time: it starts from the checks and resumes where it stopped.
+
+1. **Connect and check**: the model and iOS build, the flash (anything but
+   the supported Micron NAND stops here, before a single write), the
+   battery, free space. It offers to let this computer log in with its own
+   key, to give sshd an ed25519 host key (current SSH clients refuse iOS
+   5's own SHA-1 ones), and to change the jailbreak's default root password.
+2. **Recovery data**: the partition table and LwVM header, saved on this
+   computer (`~/.local/share/ipad-bootloader/UDID/`); whether Apple still
+   signs iOS 5.1.1, so that an iTunes restore can return to stock; and a
+   reminder to back up the iPad first.
+3. **Apple's boot files**: the iOS 5.1.1 restore image from Apple's server
+   (or `--ipsw`), checked, and the iBSS and iBEC the boot needs, patched on
+   this computer and checked against `ios/bootchain/expected.txt`. They are
+   Apple's code: they stay on this computer and the iPad.
+4. Make the Linux partition (to come).
+5. Install the launcher (to come).
+6. Trial boot of Linux (to come).
+7. Turn iOS into the bootloader (to come).
+
 ## What it does at boot
 
 `/usr/libexec/ipad-boot daemon` runs once at boot (`local.ipad-bootloader`

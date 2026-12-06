@@ -16,18 +16,22 @@ cc -std=gnu11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -Icommon \
 cc -std=gnu11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -Icommon \
     common/test/test_screen.c common/screen.c common/fonts.c -o "$out/test_screen"
 "$out/test_screen"
+python3 -I host/tests/test_ipadkit.py -q >/dev/null 2>&1 || { python3 -I host/tests/test_ipadkit.py; exit 1; }
+echo "ipadkit: the GPT parser and the flash check behave as specified"
 
 # The prebuilt iOS program must have been built from the current sources.
 [ "$(cat prebuilt/SOURCES)" = "$(scripts/sources-digest)" ] ||
     { echo "prebuilt/ is older than its sources: run scripts/build-ios" >&2; exit 1; }
-echo "prebuilt: ipad-boot matches its sources"
+echo "prebuilt: ipad-boot and ipad-ioreg match their sources"
 [ ! -f local.conf ] || . ./local.conf
 if [ -n "${IOS_LD:-}" ] && [ -n "${LDID:-}" ]; then
     scripts/build-ios "$out/ios" > "$out/build-ios.log" 2>&1 || { cat "$out/build-ios.log" >&2; exit 1; }
-    [ ! -s "$out/build-ios.log" ] || ! grep -v -E '^[0-9a-f]{64}  ipad-boot$' "$out/build-ios.log" ||
+    [ ! -s "$out/build-ios.log" ] || ! grep -v -E '^[0-9a-f]{64}  ipad-(boot|ioreg)$' "$out/build-ios.log" ||
         { echo "build-ios: the build printed warnings (above)" >&2; exit 1; }
-    cmp -s "$out/ios/ipad-boot" prebuilt/ipad-boot ||
-        { echo "build-ios: the rebuilt ipad-boot differs from prebuilt/ipad-boot" >&2; exit 1; }
+    for program in ipad-boot ipad-ioreg; do
+        cmp -s "$out/ios/$program" "prebuilt/$program" ||
+            { echo "build-ios: the rebuilt $program differs from prebuilt/$program" >&2; exit 1; }
+    done
     if llvm-nm -u prebuilt/ipad-boot | grep -E '(div|mod)[sdt]i[34]|aeabi_.*(div|mod)'; then
         echo "ipad-boot imports a division helper" >&2
         exit 1

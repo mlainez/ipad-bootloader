@@ -6,5 +6,6 @@ set -eu
 cd "$(dirname "$0")/.."
 { echo common/bootlogic.c; echo common/bootlogic.h; echo common/ipad-boot.c; echo ipad1/device.h;
   echo common/screen.c; echo common/screen.h; echo common/fonts.c;
+  echo ios/lib/ioreg_text.c; echo ios/lib/ioreg_text.h; echo ios/ioreg/ipad-ioreg.c;
   echo ios/lib/start.s; echo scripts/build-ios; } |
     LC_ALL=C sort | while read -r f; do sha256sum "$f"; done | sha256sum | cut -d' ' -f1

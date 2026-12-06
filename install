@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""./install [--ipsw FILE]: set up a jailbroken iPad1,1 (iOS 5.1.1, OpenSSH from Cydia) as a
+Linux machine whose iOS is its bootloader, over the USB cable, step by step. Every step checks
+first; anything that changes the iPad is described and asked for. Run it again at any time:
+it starts over from the checks and skips what is done."""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "host"))
+from ipadkit import state, steps, ui, usbmux  # noqa: E402
+
+
+def pick():
+    if not usbmux.available():
+        ui.stop("usbmuxd is not running: on Linux install the usbmuxd package (macOS has it), then plug "
+                "the iPad in")
+    found = usbmux.devices()
+    if not found:
+        ui.stop("no iPad on USB: connect it with its cable, then run ./install again")
+    want = os.environ.get("IPAD_UDID")
+    if want:
+        found = [d for d in found if d["udid"] == want]
+    if len(found) != 1:
+        ui.stop("several iPads (or none with IPAD_UDID) on USB: say which with IPAD_UDID=...")
+    return found[0]["udid"]
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--ipsw", help="Apple's iPad1,1 iOS 5.1.1 restore image, if already downloaded")
+    args = p.parse_args()
+    udid = pick()
+    ctx = steps.Context(udid, state.State(udid), args)
+    total = len(steps.STEPS) + len(steps.LATER)
+    print("ipad-bootloader installer: iPad %s on USB" % udid)
+    try:
+        for n, (title, run) in enumerate(steps.STEPS, 1):
+            ui.title(n, total, title)
+            run(ctx)
+            ctx.state.set("done_%d" % n, True)
+    finally:
+        ctx.s.close()
+    print()
+    print("Steps 1 to %d are done. Still to come in this installer: %s." %
+          (len(steps.STEPS), "; ".join(steps.LATER)))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print()
+        sys.exit(130)
