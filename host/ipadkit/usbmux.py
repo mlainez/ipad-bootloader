@@ -15,6 +15,12 @@ SOCKET = os.environ.get("USBMUXD_SOCKET_ADDRESS", "/var/run/usbmuxd")
 _BASE = {"ClientVersionString": "ipad-bootloader", "ProgName": "ipad-bootloader"}
 
 
+# On Linux, udev starts usbmuxd only while an iPad in iOS is plugged in.
+NOT_RUNNING = ("no iPad in iOS on USB: usbmuxd is not running. On Linux it starts by itself when an iPad "
+               "running iOS is plugged in (install the usbmuxd package if it never does); an iPad running "
+               "Linux is not reachable this way: restart it into iOS, with scripts/ipad-hold waiting")
+
+
 class MuxError(Exception):
     pass
 
@@ -25,7 +31,7 @@ def _open():
         s.connect(SOCKET)
     except OSError as e:
         s.close()
-        raise MuxError("usbmuxd is not running (%s): on Linux install usbmuxd; macOS has it" % e) from e
+        raise MuxError(NOT_RUNNING) from e
     return s
 
 

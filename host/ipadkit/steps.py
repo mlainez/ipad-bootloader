@@ -121,7 +121,7 @@ def attach(ctx, launcher=True):
     device, its flash, ipad-bootloader installed (when LAUNCHER), the battery. The ipad-ioreg
     path."""
     if not usbmux.available():
-        ui.stop("usbmuxd is not running: on Linux install the usbmuxd package (macOS has it)")
+        ui.stop(usbmux.NOT_RUNNING)
     ctx.s.batch = True
     if ctx.s.run("true", check=False).returncode:
         ui.stop("this computer cannot log in to the iPad with its key: run ./install first")
@@ -141,7 +141,7 @@ def attach(ctx, launcher=True):
 def one_ipad():
     """the UDID of the one iPad on USB (IPAD_UDID picks one of several)"""
     if not usbmux.available():
-        ui.stop("usbmuxd is not running: on Linux install the usbmuxd package (macOS has it)")
+        ui.stop(usbmux.NOT_RUNNING)
     found = [d for d in usbmux.devices() if not os.environ.get("IPAD_UDID") or d["udid"] == os.environ["IPAD_UDID"]]
     if len(found) != 1:
         ui.stop("connect one iPad, in iOS (Home during the countdown, or scripts/ipad-hold); "

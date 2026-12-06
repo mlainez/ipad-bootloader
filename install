@@ -14,8 +14,7 @@ from ipadkit import state, steps, ui, usbmux  # noqa: E402
 
 def pick():
     if not usbmux.available():
-        ui.stop("usbmuxd is not running: on Linux install the usbmuxd package (macOS has it), then plug "
-                "the iPad in")
+        ui.stop(usbmux.NOT_RUNNING)
     found = usbmux.devices()
     if not found:
         ui.stop("no iPad on USB: connect it with its cable, then run ./install again")

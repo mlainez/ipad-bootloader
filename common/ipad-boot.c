@@ -395,6 +395,7 @@ static void claim(struct system *s, const char *helper)
             s->launcher = launchers[i].program;
             snprintf(s->title, sizeof(s->title), "%s", launchers[i].title);
             snprintf(s->subtitle, sizeof(s->subtitle), "Partition %u (%s), its own launcher", s->n, s->partition);
+            snprintf(s->line, sizeof(s->line), "%s (partition %u): through %s", s->partition, s->n, s->launcher);
         }
 }
 

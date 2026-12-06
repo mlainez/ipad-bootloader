@@ -1,9 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # ipad-ssh [COMMAND...]: SSH to the iPad's iOS over the USB cable (usbmux): no Wi-Fi and
-# no pairing needed. Needs usbmuxd (built into macOS; on Linux, the usbmuxd package). The
-# password is the jailbreak's root password; arguments are the command to run there.
+# no pairing needed. Needs usbmuxd (built into macOS; on Linux, the usbmuxd package). It
+# logs in with the key ./install made (no password), else asks for the jailbreak's root
+# password; arguments are the command to run there.
 # IPAD_SSH_OPTIONS adds ssh options (for example "-i ~/.ssh/ipad").
 here=$(cd "$(dirname "$0")" && pwd)
+key=${XDG_CONFIG_HOME:-$HOME/.config}/ipad-bootloader/id_ed25519
 # shellcheck disable=SC2086
-exec ssh -o ProxyCommand="$here/usbmux-connect 22" -o HostKeyAlias=ipad-usb ${IPAD_SSH_OPTIONS:-} root@ipad "$@"
+set --  -o ProxyCommand="$here/usbmux-connect 22" -o HostKeyAlias=ipad-usb ${IPAD_SSH_OPTIONS:-} root@ipad "$@"
+if [ -f "$key" ]; then
+    exec ssh -i "$key" "$@"
+fi
+exec ssh "$@"

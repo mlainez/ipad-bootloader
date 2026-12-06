@@ -14,7 +14,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "host"))
 from ipadkit import usbmux  # noqa: E402
 
-PORT = 6150             # ipad1/device.h HOLD_PORT
+PORT = 6150             # devices/*/device.h HOLD_PORT
 
 
 def try_hold(udid):
@@ -36,9 +36,9 @@ def try_hold(udid):
 
 
 def main():
-    if not usbmux.available():
-        sys.exit("ipad-hold: usbmuxd is not running: install usbmuxd, or plug the iPad in once")
-    print("ipad-hold: waiting for an iPad on USB; connect it or power it on (Ctrl-C to give up)")
+    # On Linux usbmuxd appears only once the iPad is in iOS: wait for it as for the iPad.
+    print("ipad-hold: waiting for an iPad in iOS on USB; connect it, power it on, or restart it from "
+          "Linux (Ctrl-C to give up)", flush=True)
     said = False
     while True:
         try:
