@@ -1,5 +1,17 @@
 # ipad-bootloader
 
+> [!WARNING]
+> **Under development. Use at your own risk.**
+>
+> This has been tested on one device only: an iPad 1 Wi-Fi (`iPad1,1`, K48AP) on iOS 5.1.1
+> (9B206), jailbroken with Absinthe, with the Micron NAND that `devices/ipad1_1` describes.
+> The tools refuse anything else, but even on the same model nothing is guaranteed.
+>
+> It rewrites the iPad's partition table, resizes iOS's Data partition, and writes raw
+> flash. A bug, a power cut or a different flash can lose your data or leave the iPad in
+> need of a full iTunes restore, which erases it. Back up anything you keep on the iPad
+> first, and only use a device you can afford to lose. No warranty (see [LICENSE](LICENSE)).
+
 Turns a jailbroken iPad into a Linux machine whose iOS is its bootloader. At power-on iOS
 starts without its home screen, finds the Linux systems on the flash, shows a countdown (or a
 menu, when there are several) and starts one. Every Linux restart comes back through Apple's
@@ -12,7 +24,7 @@ and write Linux systems into it over USB. It does not hold Linux: any system tha
 
 | Device | iOS | Status |
 |---|---|---|
-| iPad 1 (`iPad1,1`, K48AP) | 5.1.1 (9B206), Absinthe | supported ([devices/ipad1_1](devices/ipad1_1)) |
+| iPad 1 (`iPad1,1`, K48AP) | 5.1.1 (9B206), Absinthe | tested on one device ([devices/ipad1_1](devices/ipad1_1)) |
 | iPad 2 Wi-Fi (`iPad2,1`, K93AP) | 9.3.5 (13G36) | to port ([devices/ipad2_1](devices/ipad2_1/README.md)) |
 
 ## What you need
