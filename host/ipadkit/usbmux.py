@@ -12,6 +12,8 @@ import socket
 import struct
 
 SOCKET = os.environ.get("USBMUXD_SOCKET_ADDRESS", "/var/run/usbmuxd")
+# Inside a toolbox or distrobox container, the host's usbmuxd is under /run/host.
+SOCKETS = [SOCKET] if "USBMUXD_SOCKET_ADDRESS" in os.environ else [SOCKET, "/run/host/run/usbmuxd"]
 _BASE = {"ClientVersionString": "ipad-bootloader", "ProgName": "ipad-bootloader"}
 
 
@@ -26,13 +28,14 @@ class MuxError(Exception):
 
 
 def _open():
-    s = socket.socket(socket.AF_UNIX)
-    try:
-        s.connect(SOCKET)
-    except OSError as e:
-        s.close()
-        raise MuxError(NOT_RUNNING) from e
-    return s
+    for path in SOCKETS:
+        s = socket.socket(socket.AF_UNIX)
+        try:
+            s.connect(path)
+            return s
+        except OSError:
+            s.close()
+    raise MuxError(NOT_RUNNING)
 
 
 def _message(s, d):
