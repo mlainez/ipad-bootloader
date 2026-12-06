@@ -45,23 +45,54 @@ HOLD_PORT = 6150                # devices/*/device.h: ipad-bootloader's countdow
 def restart(ctx, why):
     """iOS restarted and back over USB SSH. An ipad-bootloader already installed is held in
     iOS (as ipad-hold does), so that it does not start Linux."""
+    autoboot = ctx.s.run("grep -qx 'enabled=yes' /etc/ipad-bootloader.conf", check=False).returncode == 0
     ui.info("Restarting the iPad (%s); it takes about a minute." % why)
     ctx.s.run("sync; (sleep 1; reboot) >/dev/null 2>&1 &", check=False)
     ctx.s.close()
-    time.sleep(20)
     end = time.time() + 300
+    if autoboot:
+        # The countdown lasts seconds and SSH attempts take longer: hold first, then log in.
+        # The running daemon answers the hold port too, so wait for iOS to leave USB.
+        gone = time.time() + 60
+        while time.time() < gone and _on_usb(ctx):
+            time.sleep(0.5)
+        while time.time() < end and not _hold(ctx):
+            time.sleep(0.2)
+        if time.time() >= end:
+            ui.stop("the iPad's countdown did not answer within five minutes: it may have started Linux. "
+                    "Bring it back to iOS (scripts/ipad-hold, then a restart) and run this again")
+        ui.ok("the countdown was stopped: the iPad stays in iOS")
+    else:
+        time.sleep(20)
     while time.time() < end:
-        try:
-            held = usbmux.connect(HOLD_PORT, ctx.udid)
-            held.close()
-        except (usbmux.MuxError, OSError):
-            pass
         if ctx.s.run("true", check=False, timeout=20).returncode == 0:
             ui.ok("the iPad is back")
             return
         time.sleep(2)
     ui.stop("the iPad did not come back over USB within five minutes; restart it by hand and run "
             "./install again")
+
+
+def _on_usb(ctx):
+    try:
+        return any(d["udid"] == ctx.udid for d in usbmux.devices())
+    except (usbmux.MuxError, OSError):
+        return False
+
+
+def _hold(ctx):
+    """True once ipad-bootloader's countdown answers on HOLD_PORT (which stops it)"""
+    try:
+        s = usbmux.connect(HOLD_PORT, ctx.udid)
+    except (usbmux.MuxError, OSError):
+        return False
+    try:
+        s.settimeout(5)
+        return bool(s.recv(256))
+    except OSError:
+        return False
+    finally:
+        s.close()
 
 
 def _one(out, key, default=""):
@@ -389,7 +420,7 @@ def launcher(ctx):
         if not ui.ask("Install the ipad-bootloader package %s on the iPad?" % _version(), True):
             ui.stop("nothing was installed")
         remote = ctx.s.push(deb, TOOLS)
-        r = ctx.s.run("dpkg -i %s 2>&1; status=$?; rm -f %s; exit $status" % (remote, remote), check=False,
+        r = ctx.s.run("dpkg -i --force-confold %s </dev/null 2>&1; status=$?; rm -f %s; exit $status" % (remote, remote), check=False,
                       timeout=600)
         if r.returncode:
             ui.stop("dpkg failed:\n%s" % r.stdout.decode(errors="replace")[-2000:])
@@ -473,7 +504,10 @@ def write_system(ctx, image=None, ask=True, name="Linux"):
         print()
     if r.returncode:
         ui.stop("writing failed: %s" % r.stdout.decode(errors="replace").strip())
-    back = _sh(ctx, "head -c %d %s | openssl dgst -sha256" % (size, device)).split()[-1]
+    # a raw device reads only in whole blocks; the image is whole 4 KiB blocks
+    block = 1 << 20 if size % (1 << 20) == 0 else 4096
+    back = _sh(ctx, "dd if=%s bs=%d count=%d 2>/dev/null | openssl dgst -sha256" %
+               (device, block, size // block)).split()[-1]
     if back != digest:
         ui.stop("the partition does not read back as the image: write it again")
     ui.ok("written and read back as the image (SHA-256 %s...)" % digest[:16])
