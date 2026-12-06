@@ -321,15 +321,21 @@ static void boot_complete(void)
         IOObjectRelease(root);
 }
 
-/* the helper's boot, of system N (its partition) when N is not 0 */
+static const char *launcher_of(unsigned n);
+
+/* the helper's boot, of system N (its partition) when N is not 0; a partition another
+ * launcher owns (LAUNCHERS) starts through that launcher's own boot */
 static int helper_boot(const char *helper, unsigned n)
 {
     int status;
     char number[12];
-    char *args[] = {(char *)helper, "boot", n ? number : 0, 0};
+    const char *own = n ? launcher_of(n) : 0;
+    if (own)
+        helper = own;
+    char *args[] = {(char *)helper, "boot", n && !own ? number : 0, 0};
     snprintf(number, sizeof(number), "%u", n);
     boot_complete();
-    note("starting Linux: %s boot %s", helper, n ? number : "");
+    note("starting Linux: %s boot %s", helper, n && !own ? number : "");
     status = run(args, 0, 0);
     note("%s boot: exit status %d", helper, status);
     if (!status && n) {
@@ -356,13 +362,41 @@ static unsigned last_system(void)
 
 #define SYSTEMS_MAX 12
 struct system {
-    unsigned n; /* partition number */
-    int ok;     /* it can start */
+    unsigned n;           /* partition number */
+    int ok;               /* it can start */
+    const char *launcher; /* the LAUNCHERS program that starts it, or 0: the helper */
     char partition[40], label[20], detail[128];
     char title[64], subtitle[96], line[200];
 };
 static struct system systems[SYSTEMS_MAX];
+static int systems_count;
 static char listing[4096];
+
+struct launcher {
+    const char *partition, *program, *title;
+};
+static const struct launcher launchers[] = LAUNCHERS;
+
+static const char *launcher_of(unsigned n)
+{
+    for (int i = 0; i < systems_count; i++)
+        if (systems[i].n == n)
+            return systems[i].launcher;
+    return 0;
+}
+
+/* a partition the helper cannot start, but an installed launcher of LAUNCHERS owns */
+static void claim(struct system *s, const char *helper)
+{
+    for (size_t i = 0; i < sizeof(launchers) / sizeof(launchers[0]); i++)
+        if (!s->ok && !strcmp(s->partition, launchers[i].partition) && strcmp(helper, launchers[i].program) &&
+            exists(launchers[i].program)) {
+            s->ok = 1;
+            s->launcher = launchers[i].program;
+            snprintf(s->title, sizeof(s->title), "%s", launchers[i].title);
+            snprintf(s->subtitle, sizeof(s->subtitle), "Partition %u (%s), its own launcher", s->n, s->partition);
+        }
+}
 
 /* copies the tab- or line-ended field at *P into OUT, moving *P past it */
 static void field(const char **p, char *out, size_t size)
@@ -399,9 +433,11 @@ static int list_systems(const char *helper)
             for (const char *c = number; *c >= '0' && *c <= '9'; c++)
                 s->n = s->n * 10 + (unsigned)(*c - '0');
             s->ok = !strcmp(status, "ok");
+            s->launcher = 0;
             snprintf(s->title, sizeof(s->title), "%s", s->label[0] ? s->label : s->partition);
             snprintf(s->subtitle, sizeof(s->subtitle), "Partition %u (%s)", s->n, s->partition);
             snprintf(s->line, sizeof(s->line), "%s (partition %u): %s", s->partition, s->n, s->detail);
+            claim(s, helper);
             if (s->n)
                 count++;
         }
@@ -410,6 +446,7 @@ static int list_systems(const char *helper)
         if (*p)
             p++;
     }
+    systems_count = count;
     return count;
 }
 
@@ -598,15 +635,24 @@ static int daemon_run(void)
         note("daemon: iOS is back less than %u s after the last automatic start: %u failed in a row", c.min_uptime,
              s.failures);
     unsigned last = last_system();
-    if (c.helper[0]) {
+    /* the helper's request, then each installed launcher's, until one has a request */
+    const char *askers[1 + sizeof(launchers) / sizeof(launchers[0])];
+    size_t asking = 0;
+    if (c.helper[0])
+        askers[asking++] = c.helper;
+    for (size_t i = 0; i < sizeof(launchers) / sizeof(launchers[0]); i++)
+        if (strcmp(c.helper, launchers[i].program) && exists(launchers[i].program))
+            askers[asking++] = launchers[i].program;
+    for (size_t k = 0; k < asking && request == REQUEST_NONE; k++) {
         char number[12];
-        char *args[] = {c.helper, "request", last ? number : 0, 0};
+        char *args[] = {(char *)askers[k], "request", last && !k ? number : 0, 0};
         snprintf(number, sizeof(number), "%u", last);
+        answer[0] = 0;
         int status = run(args, answer, sizeof(answer));
         if (status == 64) {
-            note("daemon: %s has no one-shot requests", c.helper);
+            note("daemon: %s has no one-shot requests", askers[k]);
         } else if (status != 0) {
-            note("daemon: %s request: exit status %d; ignored", c.helper, status);
+            note("daemon: %s request: exit status %d; ignored", askers[k], status);
         } else {
             request = request_parse(&s, answer, length_of(answer));
             if (request == REQUEST_REPLAYED)
@@ -901,7 +947,9 @@ static int boot(void)
     s.started = 0;
     if (save_state(&s))
         return 1;
-    say("boot: failures reset; starting Linux with %s boot", c.helper);
+    if (n)
+        list_systems(c.helper);
+    say("boot: failures reset; starting Linux with %s boot", n && launcher_of(n) ? launcher_of(n) : c.helper);
     set_status("booting", "ipad-boot boot");
     code = helper_boot(c.helper, n);
     set_status(code ? "bootloader" : "linux", code ? "the helper did not start Linux" : "ipad-boot boot");

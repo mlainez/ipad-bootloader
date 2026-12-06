@@ -88,16 +88,24 @@ environment (nerves_system_ipad1_1's helper, which clears it) and
 (`/dev/rdisk0s1sN`, N ≥ 3) and prints one line per partition:
 `system N STATUS PARTITION LABEL DETAIL`, tab-separated. STATUS is `ok` (an
 ext4 with a `/boot/payload.bin` that passes the checks), `empty` (an ext4
-without one), `bad` (a payload that fails them) or `unreadable` (not ext4, or
-a journal that needs recovery). `check N` and `boot N` act on partition N;
+without one), `bad` (a payload that fails them), `unreadable` (an ext file
+system it cannot read, such as a journal that needs recovery) or `other` (no
+ext file system). `check N` and `boot N` act on partition N;
 without N they take `Linux` when it is bootable, else the first bootable one.
 The helper exits 78 when nothing is bootable.
 
 `ipad-boot` reads that list before the countdown. With no bootable system it
 shows **Nothing to boot**, the lines' details, and stays up. With one it counts
-down to it. With several it shows a menu of at most four rows (label, then
-partition name and size): a tap on a row starts that system, and the countdown
-starts the one in `/var/db/ipad-bootloader/system`, else the first.
+down to it. With several it shows a menu of at most four rows (the volume
+label, then the partition): a tap on a row starts that system, and the
+countdown starts the one in `/var/db/ipad-bootloader/system`, else the first.
+
+Systems with launchers of their own count too. `LAUNCHERS` in `device.h`
+names, per launcher, its partition, its program and its title (on the iPad 1:
+`Nerves`, `/usr/libexec/nerves-ipad1-helper`). When that program is installed,
+an `other` partition of that name is a system the menu offers, started with the
+launcher's own `boot`; its `request` is asked for one-shot requests too, after
+the helper's.
 
 Touch comes from the same HID event system as the Home button: digitizer
 events (type 11) carry one child per finger, with X and Y (fields 0xB0000 and

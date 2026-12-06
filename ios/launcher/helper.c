@@ -142,7 +142,7 @@ static unsigned partitions(void)
 }
 
 enum status { NOT_EXT, OK, EMPTY, BAD, UNREADABLE };
-static const char *const status_name[] = {"none", "ok", "empty", "bad", "unreadable"};
+static const char *const status_name[] = {"other", "ok", "empty", "bad", "unreadable"};
 
 /* What partition N (from 1) holds, with why when it is not a system to start; with STAGE,
  * an OK payload is also copied to EXT4_PAYLOAD (BAD when that fails). */
@@ -195,8 +195,8 @@ static enum status probe(unsigned n, int stage, struct ext4 *fs, const char **wh
 	return st;
 }
 
-/* "system N STATUS PARTITION LABEL DETAIL" for each partition with an ext file system;
- * the number of systems that can start */
+/* "system N STATUS PARTITION LABEL DETAIL" for each partition after Data (STATUS "other"
+ * when it holds no ext file system: another launcher's, say); the number that can start */
 static int systems(void)
 {
 	static struct ext4 fs;
@@ -208,8 +208,10 @@ static int systems(void)
 		say("the partition table does not read");
 	for (unsigned i = 0; i < count; i++) {
 		enum status st = probe(i + 1, 0, &fs, &why);
-		if (st == NOT_EXT)
+		if (st == NOT_EXT && i < 2)
 			continue;
+		if (st == NOT_EXT && !why)
+			why = "no ext file system";
 		ok += st == OK;
 		snprintf(line, sizeof(line), "system\t%u\t%s\t%s\t%s\t%s", i + 1, status_name[st], table.entry[i].name,
 			 fs.label, why ? why : "");

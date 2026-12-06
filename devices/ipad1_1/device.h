@@ -20,6 +20,11 @@
 #define HELPERS {"/usr/libexec/ipad-bootloader-helper", "/usr/libexec/nerves-ipad1-helper", \
                  "/usr/libexec/k48ap-buildroot-helper"}
 
+/* Other launchers, each starting the system it knows in a partition that is not ext4: the
+ * partition's name, the program (its "boot" and "request" commands), the menu's title.
+ * When the program is installed, that partition is a system the menu offers. */
+#define LAUNCHERS {{"Nerves", "/usr/libexec/nerves-ipad1-helper", "Nerves"}}
+
 /* The launcher (ios/launcher/helper.c): the loader that starts the staged payload, and the
  * largest payload it stages. k48ap-hold puts iOS to sleep; the wake runs the stub, then iBSS
  * and iBEC (display on), which jump to the payload. */
