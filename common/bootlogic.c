@@ -263,8 +263,13 @@ void state_evaluate(struct state *s, const struct config *c, long long now)
 
 enum request request_parse(struct state *s, const char *text, size_t n)
 {
-    static const char word[] = "bootloader";
-    size_t end = 0, start = 0, w = sizeof(word) - 1;
+    static const struct {
+        const char *word;
+        size_t w;
+        enum request r;
+    } words[] = {{"bootloader", 10, REQUEST_BOOTLOADER}, {"poweroff", 8, REQUEST_POWEROFF}};
+    size_t end = 0, start = 0, w = 0;
+    enum request r = REQUEST_UNKNOWN;
     while (end < n && text[end] != '\n')
         ++end;
     while (start < end && blank(text[start]))
@@ -273,14 +278,18 @@ enum request request_parse(struct state *s, const char *text, size_t n)
         --end;
     if (start == end)
         return REQUEST_NONE;
-    if (end - start < w || !same(word, text + start, w) || (end - start > w && !blank(text[start + w])))
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]) && r == REQUEST_UNKNOWN; i++)
+        if (end - start >= words[i].w && same(words[i].word, text + start, words[i].w) &&
+            (end - start == words[i].w || blank(text[start + words[i].w])))
+            r = words[i].r, w = words[i].w;
+    if (r == REQUEST_UNKNOWN)
         return REQUEST_UNKNOWN;
     start += w;
     while (start < end && blank(text[start]))
         ++start;
     if (start == end) {
         s->failures = 0;
-        return REQUEST_BOOTLOADER;
+        return r;
     }
     if (!token_valid(text + start, end - start))
         return REQUEST_UNKNOWN;
@@ -290,7 +299,7 @@ enum request request_parse(struct state *s, const char *text, size_t n)
         s->used_token[i] = text[start + i];
     s->used_token[end - start] = 0;
     s->failures = 0;
-    return REQUEST_BOOTLOADER;
+    return r;
 }
 
 enum mode decide(const struct config *c, const struct state *s, enum request r, const char **reason)
@@ -298,6 +307,10 @@ enum mode decide(const struct config *c, const struct state *s, enum request r, 
     *reason = "";
     if (!c->enabled)
         return MODE_DISABLED;
+    if (r == REQUEST_POWEROFF) {
+        *reason = "power off requested by the one-shot request";
+        return MODE_POWEROFF;
+    }
     if (r == REQUEST_BOOTLOADER) {
         *reason = "requested by the one-shot request";
         return MODE_BOOTLOADER;

@@ -335,10 +335,24 @@ static int daemon_run(void)
                 note("daemon: unknown request; ignored");
             else if (request == REQUEST_BOOTLOADER)
                 note("daemon: one-shot request for bootloader mode");
+            else if (request == REQUEST_POWEROFF)
+                note("daemon: one-shot request to power off");
         }
     }
     save_state(&s);
     mode = decide(&c, &s, request, &reason);
+    if (mode == MODE_POWEROFF) {
+        /* iOS's own shutdown: its FTL writes a context set, then the PMU
+         * powers the iPad off */
+        char *args[] = {"/sbin/halt", 0};
+        note("daemon: powering off: %s", reason);
+        set_status("poweroff", reason);
+        sync();
+        int status = run(args, 0, 0);
+        note("daemon: /sbin/halt: exit status %d; staying in bootloader mode", status);
+        set_status("bootloader", "/sbin/halt failed");
+        return 1;
+    }
     if (mode == MODE_BOOTLOADER) {
         note("daemon: bootloader mode: %s (failures %u of %u)", reason, s.failures, c.max_failures);
         set_status("bootloader", reason);

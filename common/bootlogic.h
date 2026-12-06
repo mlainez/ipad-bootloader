@@ -37,6 +37,7 @@ struct state {
 enum request {
     REQUEST_NONE,              /* empty output */
     REQUEST_BOOTLOADER,        /* stay in bootloader mode once */
+    REQUEST_POWEROFF,          /* power the iPad off, once */
     REQUEST_REPLAYED,          /* a token that was already used */
     REQUEST_UNKNOWN,           /* anything else; ignored */
 };
@@ -45,6 +46,7 @@ enum mode {
     MODE_DISABLED,             /* enabled is not yes: do nothing */
     MODE_BOOTLOADER,           /* stay in iOS */
     MODE_WINDOW,               /* open the escape window, then boot */
+    MODE_POWEROFF,             /* shut iOS down and power off */
 };
 
 /* Missing keys take their defaults; unknown keys, comments (#) and lines
@@ -66,9 +68,10 @@ size_t text_set(const char *text, size_t n, const char *key, const char *value, 
  * it. */
 void state_evaluate(struct state *s, const struct config *c, long long now);
 
-/* The first line of the helper's "request" output. A token that differs
- * from used_token is recorded there. A request for bootloader mode comes
- * from a Linux that ran, so it also resets the failure count. */
+/* The first line of the helper's "request" output: "bootloader" or
+ * "poweroff", alone or followed by a token. A token that differs from
+ * used_token is recorded there. A request comes from a Linux that ran, so it
+ * also resets the failure count. */
 enum request request_parse(struct state *s, const char *text, size_t n);
 
 /* What the daemon does before the escape window; *reason explains a

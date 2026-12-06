@@ -174,6 +174,12 @@ static void test_requests(void)
     CHECK(!strcmp(s.used_token, "t1") && s.failures == 1);
     /* The second line does not count. */
     CHECK(ask(&s, "\nbootloader\n") == REQUEST_NONE);
+    /* Power off: alone or with a token, which is recorded; the failures reset. */
+    s = state("failures=2\n");
+    CHECK(ask(&s, "poweroff\n") == REQUEST_POWEROFF && s.failures == 0);
+    CHECK(ask(&s, "poweroff 7q\n") == REQUEST_POWEROFF && !strcmp(s.used_token, "7q"));
+    CHECK(ask(&s, "poweroff 7q\n") == REQUEST_REPLAYED);
+    CHECK(ask(&s, "poweroffx\n") == REQUEST_UNKNOWN && ask(&s, "power\n") == REQUEST_UNKNOWN);
 }
 
 static void test_decide(void)
@@ -186,6 +192,8 @@ static void test_decide(void)
     CHECK(decide(&on, &s, REQUEST_UNKNOWN, &why) == MODE_WINDOW);
     CHECK(decide(&on, &s, REQUEST_REPLAYED, &why) == MODE_WINDOW);
     CHECK(decide(&on, &s, REQUEST_BOOTLOADER, &why) == MODE_BOOTLOADER && strstr(why, "request"));
+    CHECK(decide(&on, &s, REQUEST_POWEROFF, &why) == MODE_POWEROFF && strstr(why, "power off"));
+    CHECK(decide(&off, &s, REQUEST_POWEROFF, &why) == MODE_DISABLED);
     s.failures = 2;
     CHECK(decide(&on, &s, REQUEST_NONE, &why) == MODE_WINDOW);
     s.failures = 3;
