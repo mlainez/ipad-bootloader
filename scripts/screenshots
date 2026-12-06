@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# docs/screens/*.png: the boot prompt's screens, drawn by common/screen.c on this computer,
+# pixel for pixel what the iPad shows (portrait, 768 x 1024).
+set -eu
+cd "$(dirname "$0")/.."
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+cc -O2 -Icommon common/test/screenshots.c common/screen.c common/fonts.c -o "$t/screenshots"
+"$t/screenshots" "$t"
+mkdir -p docs/screens
+python3 - "$t" docs/screens <<'EOF'
+import os, struct, sys, zlib
+
+src, out = sys.argv[1:]
+for name in sorted(os.listdir(src)):
+    if not name.endswith(".ppm"):
+        continue
+    data = open(os.path.join(src, name), "rb").read()
+    magic, w, h, depth, pixels = data.split(maxsplit=4)
+    w, h = int(w), int(h)
+    rows = b"".join(b"\0" + pixels[y * w * 3:(y + 1) * w * 3] for y in range(h))
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+           chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+    path = os.path.join(out, name[:-4] + ".png")
+    open(path, "wb").write(png)
+    print(path)
+EOF

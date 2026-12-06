@@ -67,6 +67,12 @@ About 55 s after power-on the screen shows one of:
 | one system | the **Autoboot** countdown (5 s), then that system |
 | several systems | **Choose a system**: tap one; the countdown starts the one started last |
 
+| Choose a system | Autoboot | Starting | Stopped | Nothing to boot |
+|---|---|---|---|---|
+| <img src="docs/screens/1-menu.png" width="150" alt="Choose a system: Nerves and Buildroot, with a countdown"> | <img src="docs/screens/2-countdown.png" width="150" alt="The autoboot countdown"> | <img src="docs/screens/3-starting.png" width="150" alt="Starting Linux"> | <img src="docs/screens/4-stopped.png" width="150" alt="Autoboot stopped: shell over USB or boot Linux"> | <img src="docs/screens/5-nothing.png" width="150" alt="Nothing to boot, with what each partition lacks"> |
+
+`scripts/screenshots` draws them from `common/screen.c`, as the iPad does.
+
 Stopping in iOS:
 
 - **Home** during the countdown or the menu;
@@ -149,6 +155,7 @@ scripts/build-ios ipad1_1          # rebuild prebuilt/ipad1_1 from the sources
 scripts/build APPLE_DIR ipad1_1    # the .deb, with Apple's files from APPLE_DIR
 scripts/test                       # every check, for every device
 scripts/make-payload ZIMAGE DTB [INITRAMFS] payload.bin
+scripts/screenshots               # docs/screens/*.png from the screen code
 ```
 
 `prebuilt/<device>/` holds the iOS programs built from this repository's sources, with a
