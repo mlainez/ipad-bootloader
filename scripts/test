@@ -13,6 +13,9 @@ cd "$root"
 cc -std=gnu11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -Icommon \
     common/test/test_bootlogic.c common/bootlogic.c -o "$out/test_bootlogic"
 "$out/test_bootlogic" ipad1/disable.list
+cc -std=gnu11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -Icommon \
+    common/test/test_screen.c common/screen.c common/fonts.c -o "$out/test_screen"
+"$out/test_screen"
 
 # The prebuilt iOS program must have been built from the current sources.
 [ "$(cat prebuilt/SOURCES)" = "$(scripts/sources-digest)" ] ||

@@ -11,7 +11,7 @@
 | `/usr/share/ipad-bootloader/disable.list` | `ipad1/disable.list` | launchd jobs that bootloader mode disables |
 | `/var/db/ipad-bootloader/state` | written | failure count, last automatic start, used request token |
 | `/var/run/ipad-boot.status` | written | current mode and reason |
-| `/var/run/ipad-boot.stop` | `ipad-boot stop` | ends the escape window in bootloader mode |
+| `/var/run/ipad-boot.stop` | `ipad-boot stop` | stops the autoboot countdown: bootloader mode |
 | `/var/log/ipad-bootloader.log` | written | timestamped lines (UTC), appended |
 
 `common/` holds what does not depend on the iPad model; `ipad1/device.h`
@@ -82,12 +82,14 @@ environment (nerves_system_ipad1_1's helper, which clears it) and
    save the state.
 3. A bootloader request, `failures >= max_failures`, or no helper: bootloader
    mode.
-4. Escape window: check for the stop file, then once a second for `window`
-   seconds; the file means bootloader mode.
+4. The autoboot countdown: the screen counts `window` seconds down on the
+   clock, redrawn about twenty times a second; the stop file, the Home
+   button and a connection from `ipad-hold` each mean bootloader mode.
 5. Record `last_start`, run `<helper> boot`, log its exit status.
 
-Bootloader mode does nothing more: iOS stays up, headless, with SSH and the
-serial console.
+In bootloader mode iOS stays up, headless, with SSH and the serial console;
+the screen says why ("Autoboot stopped") and how to reach it, and the daemon
+keeps answering `ipad-hold`.
 
 ## Headless iOS
 
@@ -131,6 +133,30 @@ and DSA signed with SHA-1), so the postinst gives sshd an ed25519 one
 `HostKey` line first only when the edited file passes `sshd -t`, the original
 kept as `sshd_config.ipad-bootloader`. launchd starts sshd for each
 connection, so nothing restarts. Removing the package leaves both in place.
+
+## The autoboot prompt
+
+The display works without SpringBoard: `IOMobileFramebufferGetMainDisplay`
+and its layer 0 default surface (1024 x 768, BGRA) take pixels written
+straight into them, backlight on. The upright iPad sees that surface turned:
+its first pixel is the top right corner, so `screen.c` draws in portrait
+(768 x 1024) and maps each pixel. Frames are drawn into memory and copied to
+the surface whole, so that the 20 Hz redraws do not flicker. The text is
+Adwaita Sans (Inter's design, SIL OFL 1.1), rasterised by
+`scripts/make-fonts` into `common/fonts.c` as 4-bit coverage; the shapes are
+anti-aliased by 4 x 4 sampling. Nothing divides: the A4 has no divide
+instruction.
+
+The Home button comes from IOKit's HID event system
+(`IOHIDEventSystemCreate`, `IOHIDEventSystemOpen`): a keyboard event of usage
+page 0x0c, usage 0x40, down. Its callback runs from the CFRunLoop, which the
+countdown runs in slices of 50 ms.
+
+`ipad-hold` connects through usbmux to port 6150 (`HOLD_PORT`), on which the
+daemon listens bound to 127.0.0.1: usbmux connections arrive from there,
+Wi-Fi ones cannot. The daemon answers with one line. In bootloader mode it
+stays running and keeps answering, so that `ipad-hold` also learns that iOS
+is already staying up.
 
 ## Serial console
 

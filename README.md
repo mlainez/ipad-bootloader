@@ -7,14 +7,16 @@ untethered by Absinthe, with a Linux launcher installed
 packages `local.nerves.ipad1` / `local.ipad1.buildroot`).
 
 With the package installed, the iPad powers on into iOS without its user
-interface (no SpringBoard, Bluetooth, media or location services), waits a
-short escape window, then starts Linux through the launcher's helper
+interface (no SpringBoard, Bluetooth, media or location services), shows an
+autoboot countdown on the screen, then starts Linux through the launcher's helper
 (`<helper> boot`): the same flash checks, slot choice and `k48ap-hold` as
 when tapping the launcher's icon. Every Linux restart comes back through
 Apple's boot ROM and iOS, and so into Linux again.
 
-iOS stays reachable in bootloader mode: SSH over Wi-Fi or USB, and a root
-shell on the dock connector's UART.
+The Home button during the countdown, or `scripts/ipad-hold` on a computer
+connected by USB, stops the autoboot. iOS then stays reachable in bootloader
+mode: SSH over the USB cable (`scripts/ipad-ssh`) or Wi-Fi, and a root shell
+on the dock connector's UART.
 
 ## What it does at boot
 
@@ -29,8 +31,8 @@ LaunchDaemon) and logs to `/var/log/ipad-bootloader.log`:
    keeps iOS up once; this is how Linux reboots "to the bootloader";
 4. after `max_failures` failed starts in a row (default 3), keeps iOS up
    instead of looping;
-5. otherwise opens the escape window (`window`, default 5 s) and starts
-   Linux.
+5. otherwise counts down on the screen (`window`, default 5 s) and starts
+   Linux, unless the Home button, `ipad-hold` or `ipad-boot stop` stops it.
 
 When iOS stays up, `/var/run/ipad-boot.status` says why. See
 [docs/DESIGN.md](docs/DESIGN.md).
@@ -60,11 +62,16 @@ with SpringBoard.
 
 ## Getting back to iOS
 
-- **Escape window**: `ipad-boot stop` during the window (over the serial
-  console, or SSH if Wi-Fi is up by then) keeps iOS up for this boot. The
-  window (5 s by default) counts from the daemon's start, about 55 s after
-  power-on; the serial console is up a few seconds before, SSH only just.
-  Set `window` in `/etc/ipad-bootloader.conf` for a longer one.
+- **The autoboot countdown**: about 55 s after power-on the screen shows
+  "Autoboot" with a progress bar for `window` seconds (5 by default; set it
+  in `/etc/ipad-bootloader.conf`). Press **Home** during it to stay in iOS
+  for this boot.
+- **ipad-hold, over USB**: run `scripts/ipad-hold` on a computer, then
+  connect the iPad by USB or power it on. It waits for the countdown and
+  stops it, then exits. It reaches the iPad only over the cable (usbmux):
+  the iPad's side listens on 127.0.0.1 alone, so nothing on Wi-Fi can stop
+  a boot. `ipad-boot stop` during the countdown (serial console or SSH) does
+  the same.
 - **Failures**: three quick returns from Linux in a row keep iOS up by
   themselves; `ipad-boot reset` clears the count.
 - **From Linux**: a reboot with a `bootloader` request keeps iOS up once
@@ -79,15 +86,12 @@ with SpringBoard.
   adapter is connected can be lost: press Enter. It runs in bootloader mode
   only, since iapd, which owns that UART, is disabled with it. Anyone with
   the dock connector gets a root shell without a password.
-- **SSH over the USB cable**: no Wi-Fi and no pairing needed. iOS tunnels
-  TCP over its USB connection (usbmux); the computer needs usbmuxd (built
-  into macOS; on Linux the `usbmuxd` package):
-
-  ```sh
-  ssh -o ProxyCommand="scripts/usbmux-connect 22" root@ipad
-  ```
-
-  or, with libimobiledevice's `iproxy`: `iproxy 2222 22`, then
+- **SSH over the USB cable**: `scripts/ipad-ssh` (a command may follow).
+  No Wi-Fi and no pairing needed: iOS tunnels TCP over its USB connection
+  (usbmux), and the computer needs usbmuxd (built into macOS; on Linux the
+  `usbmuxd` package). `ipad-ssh` is `ssh` with
+  `-o ProxyCommand="scripts/usbmux-connect 22"`; with libimobiledevice's
+  `iproxy` instead: `iproxy 2222 22`, then
   `ssh -p 2222 root@localhost`. The password is the jailbreak's root
   password (`alpine` unless it was changed: change it with `passwd`).
   The package gives sshd an ed25519 host key, since current SSH clients

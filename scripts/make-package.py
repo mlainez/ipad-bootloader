@@ -20,7 +20,7 @@ CONTROL = """Package: local.ipad-bootloader.ipad1
 Name: iPad bootloader for iPad 1 (iPad1,1)
 Version: {version}
 Architecture: iphoneos-arm
-Description: Makes iOS 5.1.1 (9B206) on an iPad1,1 (K48AP) a headless boot loader: at boot it starts Linux through the installed launcher, with an escape window, a failure counter, a rescue shell on the dock UART and SSH. Removing the package gives the home screen back. Experimental; no warranty.
+Description: Makes iOS 5.1.1 (9B206) on an iPad1,1 (K48AP) a headless boot loader: at boot it starts Linux through the installed launcher, with an on-screen countdown (the Home button or ipad-hold over USB keeps iOS up), a failure counter, a rescue shell on the dock UART and SSH. Removing the package gives the home screen back. Experimental; no warranty.
 Maintainer: ipad-bootloader project
 Section: System
 Depends: local.nerves.ipad1 | local.ipad1.buildroot

@@ -39,7 +39,7 @@ ldid() {
 # Link-only import stub; the real library is the one on the iPad.
 symbols=(_read _write _open _close _fsync _unlink _rename _mkdir _chdir _lseek _fork _waitpid _pipe _dup2 _setsid
     _execve _ioctl _fcntl _sleep _sync __exit _exit _time _gmtime_r _snprintf _vsnprintf _strcmp _memcpy _memset
-    ___error dyld_stub_binder)
+    ___error _socket _bind _listen _accept _setsockopt _poll _gettimeofday dyld_stub_binder)
 for symbol in "${symbols[@]}"; do printf '.p2align 2\n.globl %s\n%s:\n.long 0\n' "$symbol" "$symbol"; done > "$b/libSystem.s"
 clang "${target[@]}" -c "$b/libSystem.s" -o "$b/libSystem.o"
 link -dylib -install_name /usr/lib/libSystem.B.dylib "$b/libSystem.o" -o "$b/libSystem.dylib"
@@ -50,22 +50,30 @@ stub() { # name, install name, symbols...
     link -dylib -install_name "$install" "$b/$name.o" -o "$b/$name.dylib"
 }
 stub IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit _IOServiceMatching \
-    _IOServiceGetMatchingService _IORegistryEntrySetCFProperty _IOObjectRelease
+    _IOServiceGetMatchingService _IORegistryEntrySetCFProperty _IOObjectRelease _IOHIDEventSystemCreate \
+    _IOHIDEventSystemOpen _IOHIDEventGetType _IOHIDEventGetIntegerValue
 stub CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation _CFStringCreateWithCString \
-    _CFRelease
+    _CFRelease _CFRunLoopRunInMode _kCFRunLoopDefaultMode
+stub IOMobileFramebuffer /System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer \
+    _IOMobileFramebufferGetMainDisplay _IOMobileFramebufferGetLayerDefaultSurface
+stub IOSurface /System/Library/PrivateFrameworks/IOSurface.framework/IOSurface _IOSurfaceLock _IOSurfaceUnlock \
+    _IOSurfaceGetBaseAddress _IOSurfaceGetBytesPerRow _IOSurfaceGetWidth _IOSurfaceGetHeight _IOSurfaceGetPixelFormat
 
 clang "${target[@]}" -c ios/lib/start.s -o "$b/start.o"
 "${cc[@]}" -Icommon -Iipad1 -c common/bootlogic.c -o "$b/bootlogic.o"
 "${cc[@]}" -Icommon -Iipad1 -c common/ipad-boot.c -o "$b/ipad-boot.o"
+"${cc[@]}" -Icommon -Iipad1 -c common/screen.c -o "$b/screen.o"
+"${cc[@]}" -Icommon -Iipad1 -c common/fonts.c -o "$b/fonts.o"
 divides='^_*(aeabi_[iu]*l*div|aeabi_[iu]*l*divmod|aeabi_[iu]*l*mod|u?div[sdt]i3|u?mod[sdt]i3|udivmod[sdt]i4|divmod[sdt]i4)'
-for object in "$b/bootlogic.o" "$b/ipad-boot.o"; do
+for object in "$b/bootlogic.o" "$b/ipad-boot.o" "$b/screen.o" "$b/fonts.o"; do
     if llvm-nm -u "$object" | awk '{print $NF}' | grep -E "$divides"; then
         echo "$(basename "$object") needs a division helper" >&2
         exit 1
     fi
 done
-link -pie -e start "$b/start.o" "$b/bootlogic.o" "$b/ipad-boot.o" "$b/libSystem.dylib" "$b/IOKit.dylib" \
-    "$b/CoreFoundation.dylib" -o "$out/ipad-boot"
+link -pie -e start "$b/start.o" "$b/bootlogic.o" "$b/ipad-boot.o" "$b/screen.o" "$b/fonts.o" "$b/libSystem.dylib" \
+    "$b/IOKit.dylib" "$b/CoreFoundation.dylib" "$b/IOMobileFramebuffer.dylib" "$b/IOSurface.dylib" \
+    -o "$out/ipad-boot"
 ldid -S "$out/ipad-boot"
 scripts/sources-digest > "$out/SOURCES"
 (cd "$out" && sha256sum ipad-boot)

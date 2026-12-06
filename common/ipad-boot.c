@@ -19,6 +19,7 @@
  * has no divide instruction and no helper is linked. */
 #include "bootlogic.h"
 #include "device.h"
+#include "screen.h"
 
 typedef long time_t;
 struct tm {
@@ -48,7 +49,29 @@ extern time_t time(time_t *);
 extern struct tm *gmtime_r(const time_t *, struct tm *);
 extern int snprintf(char *, size_t, const char *, ...), vsnprintf(char *, size_t, const char *, va_list);
 extern int strcmp(const char *, const char *);
+extern void *memcpy(void *, const void *, size_t);
 extern int *__error(void);
+extern int socket(int, int, int), bind(int, const void *, unsigned), listen(int, int);
+extern int accept(int, void *, unsigned *), setsockopt(int, int, int, const void *, unsigned);
+extern int poll(void *, unsigned, int);
+extern int gettimeofday(void *, void *);
+
+/* IOMobileFramebuffer, IOSurface (private frameworks), IOKit's HID event system and
+ * CoreFoundation's run loop, as iOS 5 exports them */
+extern int IOMobileFramebufferGetMainDisplay(void **fb);
+extern int IOMobileFramebufferGetLayerDefaultSurface(void *fb, int layer, void **surface);
+extern int IOSurfaceLock(void *s, unsigned options, unsigned *seed);
+extern int IOSurfaceUnlock(void *s, unsigned options, unsigned *seed);
+extern void *IOSurfaceGetBaseAddress(void *s);
+extern unsigned long IOSurfaceGetBytesPerRow(void *s), IOSurfaceGetWidth(void *s), IOSurfaceGetHeight(void *s);
+extern unsigned IOSurfaceGetPixelFormat(void *s);
+extern void *IOHIDEventSystemCreate(void *allocator);
+extern unsigned char IOHIDEventSystemOpen(void *sys, void (*cb)(void *, void *, void *, void *), void *target,
+                                          void *refcon, void *unused);
+extern unsigned IOHIDEventGetType(void *event);
+extern long IOHIDEventGetIntegerValue(void *event, unsigned field);
+extern int CFRunLoopRunInMode(const void *mode, double seconds, unsigned char return_after_source);
+extern const void *kCFRunLoopDefaultMode;
 
 #define O_RDONLY 0x0000
 #define O_WRONLY 0x0001
@@ -296,6 +319,132 @@ static int helper_boot(const char *helper)
     return status;
 }
 
+/* ---- the boot prompt: the display, the Home button, ipad-hold ---------------------- */
+
+static void *surface;
+/* a frame, drawn here and then copied to the surface whole, so that nothing flickers */
+static uint32_t frame[1024 * 768];
+
+/* the display's default surface, if it is the BGRA one this draws into */
+static int screen_open(void)
+{
+    void *fb = 0;
+    if (IOMobileFramebufferGetMainDisplay(&fb) || !fb || IOMobileFramebufferGetLayerDefaultSurface(fb, 0, &surface) ||
+        !surface || IOSurfaceGetPixelFormat(surface) != 0x42475241u ||   /* 'BGRA' */
+        IOSurfaceGetWidth(surface) * IOSurfaceGetHeight(surface) > sizeof(frame) / 4) {
+        surface = 0;
+        note("daemon: no display surface to draw on");
+        return -1;
+    }
+    return 0;
+}
+
+enum shown { SHOW_COUNTDOWN, SHOW_BOOTLOADER, SHOW_STARTING };
+
+/* WHAT: for the countdown, MS of TOTAL milliseconds gone */
+static void show(enum shown what, unsigned ms, unsigned total, const char *reason)
+{
+    unsigned seed = 0;
+    if (!surface)
+        return;
+    unsigned w = (unsigned)IOSurfaceGetWidth(surface), h = (unsigned)IOSurfaceGetHeight(surface);
+    struct canvas c = {(uint8_t *)frame, w, h, w * 4};
+    if (what == SHOW_COUNTDOWN)
+        screen_countdown(&c, ms, total);
+    else if (what == SHOW_BOOTLOADER)
+        screen_bootloader(&c, reason);
+    else
+        screen_starting(&c);
+    if (IOSurfaceLock(surface, 0, &seed))
+        return;
+    uint8_t *base = IOSurfaceGetBaseAddress(surface);
+    unsigned long bpr = IOSurfaceGetBytesPerRow(surface);
+    for (unsigned r = 0; r < h; r++)
+        memcpy(base + r * bpr, frame + r * w, w * 4);
+    IOSurfaceUnlock(surface, 0, &seed);
+}
+
+static volatile int home_pressed;
+
+/* keyboard events (type 3): usage page 0x0c, usage 0x40 is the Home button, down 1 */
+static void on_hid(void *target, void *refcon, void *service, void *event)
+{
+    (void)target, (void)refcon, (void)service;
+    if (IOHIDEventGetType(event) == 3 && IOHIDEventGetIntegerValue(event, 0x30000) == 0x0c &&
+        IOHIDEventGetIntegerValue(event, 0x30001) == 0x40 && IOHIDEventGetIntegerValue(event, 0x30002) == 1)
+        home_pressed = 1;
+}
+
+static void hid_open(void)
+{
+    void *sys = IOHIDEventSystemCreate(0);
+    if (!sys || !IOHIDEventSystemOpen(sys, on_hid, 0, 0, 0))
+        note("daemon: no HID event system: the Home button is not read");
+}
+
+/* the listener on 127.0.0.1:HOLD_PORT, or -1 */
+static int hold_open(void)
+{
+    struct {
+        unsigned char len, family;
+        unsigned short port;
+        unsigned addr;
+        char zero[8];
+    } a = {16, 2, (unsigned short)((HOLD_PORT >> 8) | ((HOLD_PORT & 0xff) << 8)), 0x0100007fu, {0}};
+    int one = 1, fd = socket(2, 1, 0);                     /* AF_INET, SOCK_STREAM */
+    if (fd >= 0)
+        setsockopt(fd, 0xffff, 0x0004, &one, sizeof(one));  /* SOL_SOCKET, SO_REUSEADDR */
+    if (fd < 0 || bind(fd, &a, sizeof(a)) || listen(fd, 4)) {
+        if (fd >= 0)
+            close(fd);
+        note("daemon: cannot listen on 127.0.0.1:%d: ipad-hold does not work", HOLD_PORT);
+        return -1;
+    }
+    return fd;
+}
+
+/* a connection waiting on FD within MS milliseconds: answered with LINE and closed; 1 if so */
+static int hold_answer(int fd, int ms, const char *line)
+{
+    struct {
+        int fd;
+        short events, revents;
+    } p = {fd, 1, 0};
+    if (fd < 0 || poll(&p, 1, ms) <= 0)
+        return 0;
+    int c = accept(fd, 0, 0);
+    if (c < 0)
+        return 0;
+    write(c, line, length_of(line));
+    close(c);
+    return 1;
+}
+
+/* milliseconds on the clock, without a division */
+static unsigned long long now_ms(void)
+{
+    struct {
+        long sec;
+        int usec;
+    } tv = {0, 0};
+    gettimeofday(&tv, 0);
+    /* usec / 1000 as usec * 1049 >> 20: at most one millisecond off below a second */
+    return (unsigned long long)tv.sec * 1000u + (((unsigned)tv.usec * 1049u) >> 20);
+}
+
+/* Bootloader mode, shown and kept: the daemon stays, so that ipad-hold gets an answer.
+ * LABEL: why, briefly, for the screen. */
+static int stay(int hold, const char *reason, const char *label)
+{
+    char line[160];
+    show(SHOW_BOOTLOADER, 0, 0, label);
+    if (hold < 0)
+        return 0;
+    snprintf(line, sizeof(line), "ipad-bootloader: staying in iOS (%s)\n", reason);
+    for (;;)
+        hold_answer(hold, 60000, line);
+}
+
 static int daemon_run(void)
 {
     struct config c;
@@ -341,6 +490,11 @@ static int daemon_run(void)
     }
     save_state(&s);
     mode = decide(&c, &s, request, &reason);
+    if (mode != MODE_POWEROFF) {
+        screen_open();
+        hid_open();
+    }
+    int hold = mode == MODE_POWEROFF ? -1 : hold_open();
     if (mode == MODE_POWEROFF) {
         /* iOS's own shutdown: its FTL writes a context set, then the PMU
          * powers the iPad off */
@@ -356,22 +510,40 @@ static int daemon_run(void)
     if (mode == MODE_BOOTLOADER) {
         note("daemon: bootloader mode: %s (failures %u of %u)", reason, s.failures, c.max_failures);
         set_status("bootloader", reason);
-        return 0;
+        return stay(hold, reason, request == REQUEST_BOOTLOADER ? "Requested by Linux"
+                                  : s.failures >= c.max_failures ? "Too many failed boots"
+                                                                  : "No Linux installed");
     }
 
-    set_status("window", "escape window open: ipad-boot stop keeps iOS up");
-    note("daemon: escape window of %u s; ipad-boot stop keeps iOS up", c.window);
-    for (unsigned i = 0;; i++) {
+    set_status("window", "escape window open: the Home button, ipad-hold or ipad-boot stop keeps iOS up");
+    note("daemon: escape window of %u s; the Home button, ipad-hold or ipad-boot stop keeps iOS up", c.window);
+    unsigned long long start = now_ms();
+    for (unsigned total = c.window * 1000;;) {
+        unsigned long long gone = now_ms() - start;
+        unsigned ms = gone > total ? total : (unsigned)gone;
+        show(SHOW_COUNTDOWN, ms, total, 0);
+        const char *why = 0, *label = 0;
         if (exists(STOP)) {
             unlink(STOP);
-            note("daemon: bootloader mode: stopped in the escape window");
-            set_status("bootloader", "stopped in the escape window");
-            return 0;
+            why = "stopped by ipad-boot stop", label = "Stopped by ipad-boot stop";
+        } else if (home_pressed) {
+            why = "stopped with the Home button", label = "Home button pressed";
+        } else if (hold_answer(hold, 0, "ipad-bootloader: staying in iOS\n")) {
+            why = "stopped by ipad-hold over USB", label = "Stopped by ipad-hold";
         }
-        if (i >= c.window)
+        if (why) {
+            note("daemon: bootloader mode: %s", why);
+            set_status("bootloader", why);
+            return stay(hold, why, label);
+        }
+        if (ms >= total)
             break;
-        sleep(1);
+        /* a moment in which the run loop delivers the Home button's events */
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0);
     }
+    if (hold >= 0)
+        close(hold);
+    show(SHOW_STARTING, 0, 0, 0);
 
     state_started(&s, (long long)time(0));
     if (save_state(&s)) {

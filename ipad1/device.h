@@ -10,6 +10,9 @@
 #define CONSOLE_BAUD 9600
 #define DISABLE_LIST "/usr/share/ipad-bootloader/disable.list"
 #define SYSTEM_DAEMONS "/System/Library/LaunchDaemons/"
+/* ipad-hold's port: bound to 127.0.0.1, which a computer reaches only over the USB cable
+ * (usbmux connections arrive from there), never over Wi-Fi. */
+#define HOLD_PORT 6150
 /* Tried in this order when the configuration names no helper. */
 #define HELPERS {"/usr/libexec/nerves-ipad1-helper", "/usr/libexec/k48ap-buildroot-helper"}
 
