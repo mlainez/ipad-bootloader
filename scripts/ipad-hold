@@ -5,54 +5,24 @@ Linux. Run it, then connect the iPad over USB or power it on: as soon as its boo
 starts, the iPad stays in iOS, and this prints its answer and exits. Over Wi-Fi it does
 nothing: the iPad listens only where usbmux, the USB cable, reaches.
 
-Needs usbmuxd (built into macOS; on Linux, the usbmuxd package). Then:
-    ssh -o ProxyCommand="scripts/usbmux-connect 22" root@ipad
+Needs usbmuxd (built into macOS; on Linux, the usbmuxd package). Then: scripts/ipad-ssh
 """
 import os
-import plistlib
-import socket
-import struct
 import sys
 import time
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "host"))
+from ipadkit import usbmux  # noqa: E402
+
 PORT = 6150             # ipad1/device.h HOLD_PORT
-SOCKET = os.environ.get("USBMUXD_SOCKET_ADDRESS", "/var/run/usbmuxd")
-BASE = {"ClientVersionString": "ipad-hold", "ProgName": "ipad-hold"}
 
 
-def mux():
-    s = socket.socket(socket.AF_UNIX)
-    s.connect(SOCKET)
-    return s
-
-
-def msg(s, d):
-    body = plistlib.dumps(dict(BASE, **d))
-    s.sendall(struct.pack("<IIII", 16 + len(body), 1, 8, 1) + body)
-    head = b""
-    while len(head) < 16:
-        chunk = s.recv(16 - len(head))
-        if not chunk:
-            raise ConnectionError("usbmuxd closed the connection")
-        head += chunk
-    n = struct.unpack("<IIII", head)[0]
-    data = b""
-    while len(data) < n - 16:
-        data += s.recv(n - 16 - len(data))
-    return plistlib.loads(data)
-
-
-def usb_devices():
-    with mux() as s:
-        return [d["DeviceID"] for d in msg(s, {"MessageType": "ListDevices"}).get("DeviceList", [])
-                if d["Properties"].get("ConnectionType") == "USB"]
-
-
-def try_hold(device):
-    s = mux()
+def try_hold(udid):
     try:
-        if msg(s, {"MessageType": "Connect", "DeviceID": device, "PortNumber": socket.htons(PORT)}).get("Number") != 0:
-            return None
+        s = usbmux.connect(PORT, udid)
+    except usbmux.MuxError:
+        return None
+    try:
         s.settimeout(5)
         answer = b""
         while not answer.endswith(b"\n"):
@@ -66,24 +36,22 @@ def try_hold(device):
 
 
 def main():
-    try:
-        mux().close()
-    except OSError as e:
-        sys.exit("ipad-hold: usbmuxd is not running (%s): install usbmuxd, or plug the iPad in once" % e)
+    if not usbmux.available():
+        sys.exit("ipad-hold: usbmuxd is not running: install usbmuxd, or plug the iPad in once")
     print("ipad-hold: waiting for an iPad on USB; connect it or power it on (Ctrl-C to give up)")
     said = False
     while True:
         try:
-            for device in usb_devices():
+            for device in usbmux.devices():
                 if not said:
                     print("ipad-hold: iPad found on USB; waiting for its boot countdown")
                     said = True
-                answer = try_hold(device)
+                answer = try_hold(device["udid"])
                 if answer:
                     print(answer)
-                    print('ipad-hold: done. SSH over USB: ssh -o ProxyCommand="usbmux-connect 22" root@ipad')
+                    print("ipad-hold: done. A shell over USB: scripts/ipad-ssh")
                     return 0
-        except OSError:
+        except (usbmux.MuxError, OSError):
             pass
         time.sleep(0.2)
 

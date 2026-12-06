@@ -1,3 +1,4 @@
 local.conf
 build/
 *.deb
+__pycache__/
