@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# scripts/ipad-log [LINES]: the end of the bootloader's logs on the iPad, over the USB cable
+# (scripts/ipad-ssh): ipad-boot's decisions, what the helper found on the flash, and the
+# launcher's output. The same lines are in iOS's system log (syslog), which
+# libimobiledevice's idevicesyslog shows from a paired computer.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+lines=${1:-40}
+case $lines in *[!0-9]*|'') echo "usage: scripts/ipad-log [LINES]" >&2; exit 2 ;; esac
+exec "$here/ipad-ssh" "for f in /var/log/ipad-bootloader.log /var/log/ipad-bootloader-helper.log; do
+    echo \"== \$f\"; tail -n $lines \"\$f\" 2>/dev/null || echo '(none yet)'; done; echo '== ipad-boot status';
+    ipad-boot status 2>/dev/null | sed -n '1,3p'"

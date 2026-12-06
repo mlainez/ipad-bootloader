@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Assemble the ipad-bootloader-ipad1 package (.deb), without dpkg.
+"""Assemble a device's ipad-bootloader package (.deb), without dpkg.
 
-    make-package.py VERSION PROGRAMS OUT.deb
+    make-package.py VERSION DEVICE APPLE OUT.deb [PROGRAMS]
 
-PROGRAMS is a directory with ipad-boot (prebuilt, or what scripts/build-ios
-wrote). Ownership is root, timestamps are fixed, so the same inputs give the
-same package. Adapted from nerves_system_ipad1_1's scripts/make-package.py.
+DEVICE is a directory of devices/ (its device.conf names the package and the loader files);
+PROGRAMS the directory with its iOS programs (default prebuilt/DEVICE, or what
+scripts/build-ios wrote); APPLE the directory the installer derived Apple's patched loaders
+into, at their install paths (devices/DEVICE/bootchain/derive.py). The package holds Apple's
+code, so it is made on the user's computer and is not redistributed. Ownership is root,
+timestamps are fixed, so the same inputs give the same package.
 """
 import gzip
 import io
@@ -15,15 +18,17 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "host"))
+from ipadkit import device as devices  # noqa: E402
+
 MTIME = 1735689600  # fixed, so that the package is reproducible
-CONTROL = """Package: local.ipad-bootloader.ipad1
-Name: iPad bootloader for iPad 1 (iPad1,1)
+CONTROL = """Package: {package}
+Name: iPad bootloader for {name} ({model})
 Version: {version}
 Architecture: iphoneos-arm
-Description: Makes iOS 5.1.1 (9B206) on an iPad1,1 (K48AP) a headless boot loader: at boot it starts Linux through the installed launcher, with an on-screen countdown (the Home button or ipad-hold over USB keeps iOS up), a failure counter, a rescue shell on the dock UART and SSH. Removing the package gives the home screen back. Experimental; no warranty.
+Description: Makes iOS {ios} ({build}) on an {model} a headless boot loader: at boot it starts a Linux system from the flash (a menu when there are several), with an on-screen countdown (the Home button or ipad-hold over USB keeps iOS up), a failure counter, a rescue shell on the dock UART and SSH. Holds Apple's loaders, patched on the owner's computer: do not redistribute. Removing the package gives the home screen back. Experimental; no warranty.
 Maintainer: ipad-bootloader project
 Section: System
-Depends: local.nerves.ipad1 | local.ipad1.buildroot
 """
 CONFFILES = "/etc/ipad-bootloader.conf\n"
 SCRIPTS = ("preinst", "postinst", "prerm", "postrm")
@@ -63,11 +68,13 @@ def ar(members):
 
 
 def main(argv):
-    if len(argv) != 3:
+    if len(argv) not in (4, 5):
         sys.stderr.write(__doc__)
         return 2
-    version, programs, deb = argv[0], Path(argv[1]), Path(argv[2])
-    device = ROOT / "ipad1"
+    version, dev, apple, deb = argv[0], devices.load(argv[1]), Path(argv[2]), Path(argv[3])
+    programs = Path(argv[4]) if len(argv) == 5 else Path(dev.prebuilt())
+    local = apple / "usr" / "local" / "ipad-bootloader"
+    device = Path(dev.dir)
     read = lambda path: path.read_bytes()
     files = [
         ("./", 0o755, None),
@@ -83,12 +90,22 @@ def main(argv):
         ("./usr/bin/ipad-boot", 0o755, ("link", "/usr/libexec/ipad-boot")),
         ("./usr/libexec/", 0o755, None),
         ("./usr/libexec/ipad-boot", 0o755, read(programs / "ipad-boot")),
+        ("./usr/libexec/ipad-bootloader-helper", 0o755, read(programs / "ipad-bootloader-helper")),
+        ("./usr/libexec/ipad-partition", 0o755, read(programs / "ipad-partition")),
+        ("./usr/local/", 0o755, None),
+        ("./usr/local/ipad-bootloader/", 0o755, None),
+    ] + [
+        ("./usr/local/ipad-bootloader/" + name, int(mode, 8), read(programs / name)) for name, mode in dev.loader_files
+    ] + [
+        ("./usr/local/ipad-bootloader/" + name, 0o644, read(local / name)) for name in dev.apple_files
+    ] + [
         ("./usr/share/", 0o755, None),
         ("./usr/share/ipad-bootloader/", 0o755, None),
         ("./usr/share/ipad-bootloader/disable.list", 0o644, read(device / "disable.list")),
         ("./usr/share/ipad-bootloader/COPYING", 0o644, read(ROOT / "LICENSE")),
     ]
-    control = [("./", 0o755, None), ("./control", 0o644, CONTROL.format(version=version).encode()),
+    fields = dict(package=dev.package, name=dev.name, model=dev.model, ios=dev.ios, build=dev.build, version=version)
+    control = [("./", 0o755, None), ("./control", 0o644, CONTROL.format(**fields).encode()),
                ("./conffiles", 0o644, CONFFILES.encode())]
     for script in SCRIPTS:
         control.append(("./" + script, 0o755, read(device / "debian" / script)))

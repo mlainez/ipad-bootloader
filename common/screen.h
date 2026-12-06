@@ -54,4 +54,21 @@ void screen_bootloader(const struct canvas *c, const char *reason);
 /* Linux is being booted. */
 void screen_starting(const struct canvas *c);
 
+/* Nothing to boot: no partition holds a Linux system to start. LINES (at most
+ * SCREEN_NOTHING_LINES are shown) say what each partition holds instead; none when the
+ * flash has no ext partition at all. */
+#define SCREEN_NOTHING_LINES 4
+void screen_nothing(const struct canvas *c, const char *const *lines, unsigned n);
+
+/* The systems to choose from: tap one to start it. The row SELECTED starts when MS of
+ * TOTAL milliseconds are gone (TOTAL 0: no countdown). At most SCREEN_MENU_ROWS rows. */
+#define SCREEN_MENU_ROWS 4
+struct menu_entry {
+    const char *title, *detail;
+};
+void screen_menu(const struct canvas *c, const struct menu_entry *entries, unsigned n, unsigned selected, unsigned ms,
+                 unsigned total);
+/* The row of an N-row menu at portrait (X, Y), or -1. */
+int screen_menu_hit(const struct canvas *c, unsigned n, int x, int y);
+
 #endif

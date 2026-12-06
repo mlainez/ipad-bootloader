@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""./partition [list | add NAME MIB | remove NAME [--keep-free] | grow-data]: the partitions of
+an iPad set up by ./install, over the USB cable, while it is in iOS.
+
+Every change is planned and checked on the iPad first (ipad-partition, nothing written), shown,
+and asked for; the table is saved on this computer before it is written; the iPad restarts so
+that iOS sees the new table, and the result is checked against the plan. System and Data are
+iOS's and are never removed; System is never changed."""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "host"))
+from ipadkit import parts, state, steps, ui  # noqa: E402
+
+
+def show(t):
+    ui.info("\n".join(t.describe()))
+    if t.pending:
+        ui.warn("a table change waits for a restart: iOS still uses the table it started with")
+
+
+def plan(ctx, tool, args):
+    out, code = parts.run(ctx, tool, args)
+    if code or out.get("plan_check", [""])[-1] != "passed":
+        ui.stop("not possible: %s; nothing was changed" % out.get("error", ["exit status %d" % code])[-1])
+    return out
+
+
+def ready(ctx, tool, t):
+    """stops when the table cannot change now; restarts first when a change waits"""
+    if t.pending:
+        ui.warn("a partition table change waits for a restart")
+        if not ui.ask("Restart the iPad now so that iOS uses it?", True):
+            ui.stop("nothing was changed")
+        steps.restart(ctx, "for iOS to see the partition table written before")
+        t = parts.status(ctx, tool)
+        show(t)
+    if t.one("data_grow_mib"):
+        ui.warn("Data's filesystem is %s MiB smaller than its partition" % t.one("data_grow_mib"))
+        ui.stop("run ./partition grow-data first, then this again")
+    if t.one("error"):
+        ui.stop("the partition table cannot be changed: %s" % t.one("error"))
+    return t
+
+
+def after_restart(ctx, tool, check, what):
+    steps.restart(ctx, "for iOS to see the new partition table")
+    t = parts.status(ctx, tool)
+    show(t)
+    if not check(t):
+        ui.stop("after the restart the table is not as planned (%s). The table from before is saved in %s" %
+                (what, ctx.state.dir))
+    return t
+
+
+def add(ctx, tool, t, name, mib):
+    t = ready(ctx, tool, t)
+    if t.named(name):
+        ui.stop("there is already a partition named %s" % name)
+    p = plan(ctx, tool, "add %s %d" % (name, mib))
+    before, after = p["plan_data_mib"][-1].split()
+    first, last, size = p["plan_range"][-1].split()
+    ui.ok("planned and checked, nothing written yet:")
+    if p["plan_change"][-1] == "append":
+        ui.info("Data       %s MiB -> %s MiB (its files stay; only free space is given up)" % (before, after))
+    else:
+        ui.info("Data       unchanged (the free range at sectors %s-%s is used)" % (first, last))
+    ui.info("%-10s new, %s MiB, sectors %s-%s (%s after the restart)" % (name, size, first, last,
+                                                                       p["plan_device"][-1]))
+    if not ui.ask("Write this partition table?"):
+        ui.stop("nothing was changed")
+    steps.apply(ctx, tool, "add %s %d" % (name, mib), "adding %s" % name)
+    ui.ok("written and read back as written")
+    after_restart(ctx, tool, lambda t: t.named(name) and t.named(name).mib == mib, "%s missing" % name)
+    ui.ok("%s is there: %d MiB. Put a system in it with ./flash --partition %s FILE" % (name, mib, name))
+
+
+def remove(ctx, tool, t, name, keep_free):
+    target = t.named(name)
+    if not target:
+        ui.stop("there is no partition named %s" % name)
+    if name in parts.PROTECTED:
+        ui.stop("%s is iOS's own partition; it is never removed" % name)
+    t = ready(ctx, tool, t)
+    target = t.named(name)
+    why = parts.in_use(ctx, target)
+    if why:
+        ui.stop("%s cannot be removed: %s" % (name, why))
+    p = plan(ctx, tool, "remove %s%s" % (name, " --keep-free" if keep_free else ""))
+    before, after = p["plan_data_mib"][-1].split()
+    gives_back = before != after
+    ui.ok("planned and checked, nothing written yet:")
+    ui.info("%-10s removed: %d MiB, %s, all of it lost" % (name, target.mib, target.contents))
+    if gives_back:
+        ui.info("Data       %s MiB -> %s MiB (its filesystem grows after the restart)" % (before, after))
+    else:
+        ui.info("Data       unchanged; the range stays free for ./partition add")
+    later = [q for q in t.partitions if q.n > target.n]
+    if later:
+        ui.warn("the partitions after it are numbered one lower after the restart: %s" %
+                ", ".join("%s %d -> %d" % (q.name, q.n, q.n - 1) for q in later))
+    if not ui.ask_typed("Type the partition's name, %s, to remove it:" % name, name):
+        ui.stop("nothing was changed")
+    steps.apply(ctx, tool, "remove %s%s" % (name, " --keep-free" if keep_free else ""), "removing %s" % name)
+    ui.ok("written and read back as written")
+    t = after_restart(ctx, tool, lambda t: not t.named(name), "%s still there" % name)
+    ui.ok("%s is removed" % name)
+    if gives_back and t.one("data_grow_mib"):
+        grow(ctx, tool, t)
+
+
+def grow(ctx, tool, t):
+    if not t.one("data_grow_mib"):
+        ui.ok("Data's filesystem fills its partition; nothing to do")
+        return
+    if t.pending:
+        ui.stop("the table change that gave Data its size waits for a restart: restart the iPad, then this again")
+    p, code = parts.run(ctx, tool, "grow-data")
+    if code:
+        ui.stop("not possible: %s" % p.get("error", ["exit status %d" % code])[-1])
+    fs, size = p["plan_grow"][-1].split()
+    ui.info("Data's filesystem %s MiB -> %s MiB, its partition's size (iOS keeps running)" % (fs, size))
+    if not ui.ask("Grow it now?", True):
+        ui.stop("nothing was changed; ./partition grow-data does it later")
+    done, code = parts.run(ctx, tool, "grow-data --yes")
+    if code:
+        ui.stop("growing Data failed: %s" % done.get("error", ["exit status %d" % code])[-1])
+    ui.ok(done["result"][-1].replace("done; ", ""))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0],
+                                formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n\n", 1)[1])
+    sub = p.add_subparsers(dest="command")
+    sub.add_parser("list", help="the partitions, what they hold, the free ranges")
+    a = sub.add_parser("add", help="a new partition, from free space or the end of Data")
+    a.add_argument("name")
+    a.add_argument("mib", type=int)
+    r = sub.add_parser("remove", help="a partition and everything in it")
+    r.add_argument("name")
+    r.add_argument("--keep-free", action="store_true",
+                   help="leave its range free even when it is next to Data")
+    sub.add_parser("grow-data", help="Data's filesystem to the size of its partition")
+    args = p.parse_args()
+    udid = steps.one_ipad()
+    ctx = steps.Context(udid, state.State(udid), argparse.Namespace(image=None, ipsw=None))
+    try:
+        steps.attach(ctx, launcher=False)
+        tool = parts.tool(ctx)
+        t = parts.status(ctx, tool)
+        show(t)
+        if args.command == "add":
+            add(ctx, tool, t, args.name, args.mib)
+        elif args.command == "remove":
+            remove(ctx, tool, t, args.name, args.keep_free)
+        elif args.command == "grow-data":
+            grow(ctx, tool, t)
+        else:
+            ui.info("sizes: %s to %s MiB in steps of %s (%s from free ranges, %s from Data, which keeps %s MiB free)"
+                    % (t.one("min_mib"), t.one("max_mib"), t.one("chunk_mib"), t.one("max_free_mib"),
+                       t.one("max_data_mib"), t.one("reserve_mib")))
+    finally:
+        ctx.s.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print()
+        sys.exit(130)

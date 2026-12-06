@@ -47,6 +47,29 @@ def ask(question, default=False):
             return False
 
 
+def ask_typed(question, expected):
+    """True when the answer is EXPECTED, typed exactly. Without a terminal: False."""
+    if not sys.stdin.isatty():
+        print("  %s [no terminal: no]" % question)
+        return False
+    return input("  %s " % question).strip() == expected
+
+
+def ask_number(question, low, high, step, default):
+    """A whole number from LOW to HIGH in steps of STEP; DEFAULT when the answer is empty.
+    Without a terminal: None."""
+    if not sys.stdin.isatty():
+        print("  %s [no terminal: no answer]" % question)
+        return None
+    while True:
+        a = input("  %s [%d] " % (question, default)).strip()
+        if not a:
+            return default
+        if a.isdigit() and low <= int(a) <= high and (int(a) - low) % step == 0:
+            return int(a)
+        print("  from %d to %d, in steps of %d" % (low, high, step))
+
+
 def stop(text):
     print()
     print(_c("31", "Stopped: ") + text)

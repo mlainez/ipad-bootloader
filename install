@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""./install [--ipsw FILE]: set up a jailbroken iPad1,1 (iOS 5.1.1, OpenSSH from Cydia) as a
+"""./install [--ipsw FILE] [--image FILE]: set up a jailbroken iPad1,1 (iOS 5.1.1, OpenSSH from Cydia) as a
 Linux machine whose iOS is its bootloader, over the USB cable, step by step. Every step checks
 first; anything that changes the iPad is described and asked for. Run it again at any time:
 it starts over from the checks and skips what is done."""
@@ -30,6 +30,8 @@ def pick():
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--ipsw", help="Apple's iPad1,1 iOS 5.1.1 restore image, if already downloaded")
+    p.add_argument("--image", help="the Linux system to write into the Linux partition: an ext4 image with "
+                   "/boot/payload.bin (docs/IMAGES.md)")
     args = p.parse_args()
     udid = pick()
     ctx = steps.Context(udid, state.State(udid), args)
@@ -43,8 +45,9 @@ def main():
     finally:
         ctx.s.close()
     print()
-    print("Steps 1 to %d are done. Still to come in this installer: %s." %
-          (len(steps.STEPS), "; ".join(steps.LATER)))
+    print("Done: the iPad starts Linux at power-on, after a countdown. Home during it, or")
+    print("scripts/ipad-hold over USB, keeps iOS up; scripts/ipad-ssh is a shell over USB, and")
+    print("./flash FILE writes a new Linux system from there.")
 
 
 if __name__ == "__main__":

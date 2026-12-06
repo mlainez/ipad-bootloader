@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""./flash [--partition NAME] FILE: write a Linux system (an ext4 image with /boot/payload.bin,
+docs/IMAGES.md) into a partition of an iPad set up by ./install (Linux by default; ./partition
+adds others), over the USB cable, while it is in iOS: hold it there with Home during the
+countdown, or with scripts/ipad-hold. The image is checked first, read back after, and the
+launcher must find a payload it can start in it."""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "host"))
+from ipadkit import state, steps, ui  # noqa: E402
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--partition", default="Linux", metavar="NAME",
+                   help="the partition to write (./partition lists them); default Linux")
+    p.add_argument("image", help="the ext4 image")
+    args = p.parse_args()
+    if not os.path.isfile(args.image):
+        ui.stop("%s is not a file" % args.image)
+    udid = steps.one_ipad()
+    ctx = steps.Context(udid, state.State(udid), argparse.Namespace(image=args.image, ipsw=None))
+    try:
+        steps.attach(ctx)
+        steps.write_system(ctx, args.image, name=args.partition)
+        if ui.ask("Restart the iPad now (the countdown or the menu, then Linux)?", True):
+            ctx.s.run("sync; (sleep 1; reboot) >/dev/null 2>&1 &", check=False)
+            ui.ok("restarting")
+    finally:
+        ctx.s.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print()
+        sys.exit(130)

@@ -1,31 +1,37 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Build ipad-boot for iOS 5 into prebuilt (or OUT). Only needed after
-# changing its sources: scripts/build packages prebuilt as it is.
+# Build a device's iOS programs and boot code into prebuilt/DEVICE (or OUT). Only needed
+# after changing their sources: scripts/build and ./install use prebuilt/ as it is.
 #
-#   IOS_LD=.../arm-apple-darwin11-ld LDID=.../ldid scripts/build-ios [OUT]
+#   scripts/build-ios [DEVICE [OUT]]       DEVICE: a directory of devices/ (default ipad1_1)
 #
-# The same toolchain as nerves_system_ipad1_1's scripts/build-ios-programs:
-# Apple's ld64 for armv7 (https://github.com/tpoechtrager/cctools-port),
-# ldid (https://github.com/ProcursusTeam/ldid) and clang. iOS 5's SDK is not
-# used: the program is plain C with its own extern declarations, linked
-# against a link-only stub of libSystem, and starts at ios/lib/start.s (iOS
-# 5 executables have no crt1). The A4 has no divide instruction and no
-# division helper is linked: a variable division shows up here as an
-# undefined symbol, and the check below names it.
+# Here: the programs every device shares (ipad-boot, ipad-ioreg, ipad-partition, the launcher
+# helper). devices/DEVICE/build-ios.sh, sourced, adds that device's loader and boot code and
+# writes the helper's asset list. Apple's ld64 for armv7
+# (https://github.com/tpoechtrager/cctools-port), ldid
+# (https://github.com/ProcursusTeam/ldid), clang, and for the bare-metal parts a cross
+# compiler for ARM (CROSS_COMPILE, default arm-linux-gnueabihf-). No iOS SDK: the programs are
+# plain C with their own extern declarations, linked against link-only stubs of Apple's
+# libraries, and start at ios/lib/start.s (iOS 5 executables have no crt1). The A4 has no
+# divide instruction and no division helper is linked: a variable division shows up here as
+# an undefined symbol, and the check below names it.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+device=${1:-ipad1_1}
+d=devices/$device
+[ -f "$d/device.conf" ] && [ -f "$d/build-ios.sh" ] || { echo "no device $device (devices/*/device.conf)" >&2; exit 2; }
 [ ! -f local.conf ] || . ./local.conf
 : "${IOS_LD:?set IOS_LD to an arm-apple-darwin ld64 (local.conf)}"
 : "${LDID:?set LDID to ldid (local.conf)}"
 command -v clang >/dev/null || { echo "missing clang" >&2; exit 1; }
-out=${1:-$root/prebuilt}
+out=${2:-$root/prebuilt/$device}
 b=$(mktemp -d)
 trap 'rm -rf "$b"' EXIT
 mkdir -p "$out"
 target=(-target armv7-apple-ios5.0 -marm)
-cc=(clang "${target[@]}" -std=gnu11 -Os -Wall -Wextra -Werror -fno-stack-protector -fno-builtin -ffreestanding)
+cc=(clang "${target[@]}" -std=gnu11 -Os -Wall -Wextra -Werror -fno-stack-protector -fno-builtin -ffreestanding
+    -I"$d" -Icommon -Iios/lib -Iios/partition)
 ld=("$IOS_LD" -arch armv7 -iphoneos_version_min 5.0)
 # ld64 warns about a framework search path that does not exist on Linux.
 link() { "${ld[@]}" "$@" 2> >(grep -v -E "deprecated|directory not found for option" >&2); }
@@ -36,53 +42,85 @@ ldid() {
     if [ -d "$lib" ]; then LD_LIBRARY_PATH=$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} "$LDID" "$@"; else "$LDID" "$@"; fi
 }
 
-# Link-only import stub; the real library is the one on the iPad.
-symbols=(_read _write _open _close _fsync _unlink _rename _mkdir _chdir _lseek _fork _waitpid _pipe _dup2 _setsid
-    _execve _ioctl _fcntl _sleep _sync __exit _exit _time _gmtime_r _snprintf _vsnprintf _strcmp _memcpy _memset
-    ___error _socket _bind _listen _accept _setsockopt _poll _gettimeofday _malloc _free dyld_stub_binder)
-for symbol in "${symbols[@]}"; do printf '.p2align 2\n.globl %s\n%s:\n.long 0\n' "$symbol" "$symbol"; done > "$b/libSystem.s"
-clang "${target[@]}" -c "$b/libSystem.s" -o "$b/libSystem.o"
-link -dylib -install_name /usr/lib/libSystem.B.dylib "$b/libSystem.o" -o "$b/libSystem.dylib"
+# Link-only import stubs; the real libraries are the ones on the iPad.
 stub() { # name, install name, symbols...
     local name=$1 install=$2; shift 2
     for symbol in "$@"; do printf '.p2align 2\n.globl %s\n%s:\n.long 0\n' "$symbol" "$symbol"; done > "$b/$name.s"
     clang "${target[@]}" -c "$b/$name.s" -o "$b/$name.o"
     link -dylib -install_name "$install" "$b/$name.o" -o "$b/$name.dylib"
 }
+stub libSystem /usr/lib/libSystem.B.dylib _read _write _open _close _fsync _unlink _rename _mkdir _chdir _lseek \
+    _fork _waitpid _pipe _dup2 _setsid _execve _ioctl _fcntl _sleep _sync __exit _exit _time _gmtime_r _snprintf \
+    _vsnprintf _strcmp _memcpy _memset ___error _socket _bind _listen _accept _setsockopt _poll _gettimeofday \
+    _malloc _free _pread _pwrite _fsctl _sysctlbyname _printf _memcmp _arc4random_buf _CC_SHA256 _setgid _setuid \
+    _getuid _signal _kill _puts _fflush _strtoul _atoi _arc4random _mach_task_self_ _task_for_pid _vm_allocate \
+    _vm_deallocate _vm_read_overwrite _vm_read _vm_write _vm_region_recurse_64 _mlock _munlock _openlog _syslog \
+    dyld_stub_binder
 stub IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit _IOServiceMatching \
     _IOServiceGetMatchingService _IORegistryEntrySetCFProperty _IOObjectRelease _IOHIDEventSystemCreate \
-    _IORegistryEntryCreateCFProperties \
-    _IOHIDEventSystemOpen _IOHIDEventGetType _IOHIDEventGetIntegerValue
+    _IORegistryEntryCreateCFProperties _IOPMSchedulePowerEvent _IOPMFindPowerManagement _IOPMSleepSystem \
+    _IOServiceOpen _IOServiceClose _IOConnectCallStructMethod \
+    _IOHIDEventSystemOpen _IOHIDEventGetType _IOHIDEventGetIntegerValue _IOHIDEventGetFloatValue \
+    _IOHIDEventGetChildren
 stub CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation _CFStringCreateWithCString \
     _CFRelease _CFRunLoopRunInMode _kCFRunLoopDefaultMode _CFDictionaryGetCount _CFDictionaryGetKeysAndValues \
     _CFArrayGetCount _CFArrayGetValueAtIndex _CFGetTypeID _CFStringGetTypeID _CFNumberGetTypeID _CFBooleanGetTypeID \
     _CFDataGetTypeID _CFArrayGetTypeID _CFDictionaryGetTypeID _CFStringGetCString _CFNumberGetValue \
-    _CFBooleanGetValue _CFDataGetLength _CFDataGetBytePtr
+    _CFBooleanGetValue _CFDataGetLength _CFDataGetBytePtr _CFDateCreate _CFAbsoluteTimeGetCurrent
 stub IOMobileFramebuffer /System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer \
     _IOMobileFramebufferGetMainDisplay _IOMobileFramebufferGetLayerDefaultSurface
 stub IOSurface /System/Library/PrivateFrameworks/IOSurface.framework/IOSurface _IOSurfaceLock _IOSurfaceUnlock \
     _IOSurfaceGetBaseAddress _IOSurfaceGetBytesPerRow _IOSurfaceGetWidth _IOSurfaceGetHeight _IOSurfaceGetPixelFormat
 
 clang "${target[@]}" -c ios/lib/start.s -o "$b/start.o"
-"${cc[@]}" -Icommon -Iipad1 -c common/bootlogic.c -o "$b/bootlogic.o"
-"${cc[@]}" -Icommon -Iipad1 -c common/ipad-boot.c -o "$b/ipad-boot.o"
-"${cc[@]}" -Icommon -Iipad1 -c common/screen.c -o "$b/screen.o"
-"${cc[@]}" -Icommon -Iipad1 -c common/fonts.c -o "$b/fonts.o"
-"${cc[@]}" -Iios/lib -c ios/lib/ioreg_text.c -o "$b/ioreg_text.o"
-"${cc[@]}" -Iios/lib -c ios/ioreg/ipad-ioreg.c -o "$b/ipad-ioreg.o"
+for source in common/bootlogic.c common/ipad-boot.c common/screen.c common/fonts.c ios/lib/ioreg_text.c \
+    ios/ioreg/ipad-ioreg.c ios/lib/flash_check.c ios/partition/gpt_plan.c ios/partition/ipad-partition.c; do
+    "${cc[@]}" -c "$source" -o "$b/$(basename "$source" .c).o"
+done
+
+# The bare-metal parts, each linked at the address it runs at.
+cross=${CROSS_COMPILE:-arm-linux-gnueabihf-}
+bare() { # name, source, text address, extra compiler and linker options...
+    local name=$1 source=$2 text=$3; shift 3
+    "${cross}gcc" -nostdlib -static -no-pie -Wl,-Ttext="$text" -Wl,--build-id=none -Wl,-z,noexecstack "$@" \
+        -o "$b/$name.elf" "$source"
+    "${cross}objcopy" -O binary "$b/$name.elf" "$out/$name.bin"
+}
+
+# The device's loader, its boot code, and "$b/assets.h": the files the helper checks
+# (the derived Apple files and the loader's own) with their sizes and SHA-256.
+asset_line() { # install path, file
+    echo "$1 $(stat -c%s "$2") $(sha256sum "$2" | cut -d' ' -f1)"
+}
+assets_h() { # "path size sha256" lines on standard input
+    echo 'static const struct asset assets[] = {'
+    while read -r path size digest; do
+        printf '{"%s",%s,{%s}},\n' "$path" "$size" "$(echo "$digest" | sed 's/../0x&,/g')"
+    done
+    echo '};'
+}
+built=()
+. "$d/build-ios.sh"
+
 divides='^_*(aeabi_[iu]*l*div|aeabi_[iu]*l*divmod|aeabi_[iu]*l*mod|u?div[sdt]i3|u?mod[sdt]i3|udivmod[sdt]i4|divmod[sdt]i4)'
+"${cc[@]}" -I"$b" -c ios/launcher/helper.c -o "$b/helper.o"
 for object in "$b"/*.o; do
     if llvm-nm -u "$object" | awk '{print $NF}' | grep -E "$divides"; then
         echo "$(basename "$object") needs a division helper" >&2
         exit 1
     fi
 done
-link -pie -e start "$b/start.o" "$b/bootlogic.o" "$b/ipad-boot.o" "$b/screen.o" "$b/fonts.o" "$b/libSystem.dylib" \
-    "$b/IOKit.dylib" "$b/CoreFoundation.dylib" "$b/IOMobileFramebuffer.dylib" "$b/IOSurface.dylib" \
-    -o "$out/ipad-boot"
+libs=("$b/libSystem.dylib" "$b/IOKit.dylib" "$b/CoreFoundation.dylib")
+link -pie -e start "$b/start.o" "$b/bootlogic.o" "$b/ipad-boot.o" "$b/screen.o" "$b/fonts.o" "${libs[@]}" \
+    "$b/IOMobileFramebuffer.dylib" "$b/IOSurface.dylib" -o "$out/ipad-boot"
 ldid -S "$out/ipad-boot"
-link -pie -e start "$b/start.o" "$b/ioreg_text.o" "$b/ipad-ioreg.o" "$b/libSystem.dylib" "$b/IOKit.dylib" \
-    "$b/CoreFoundation.dylib" -o "$out/ipad-ioreg"
+link -pie -e start "$b/start.o" "$b/ioreg_text.o" "$b/ipad-ioreg.o" "${libs[@]}" -o "$out/ipad-ioreg"
 ldid -S "$out/ipad-ioreg"
-scripts/sources-digest > "$out/SOURCES"
-(cd "$out" && sha256sum ipad-boot ipad-ioreg)
+link -pie -e start "$b/start.o" "$b/ioreg_text.o" "$b/flash_check.o" "$b/gpt_plan.o" "$b/ipad-partition.o" \
+    "${libs[@]}" -o "$out/ipad-partition"
+ldid -S "$out/ipad-partition"
+link -pie -e start "$b/start.o" "$b/helper.o" "$b/ioreg_text.o" "$b/flash_check.o" "$b/gpt_plan.o" "${libs[@]}" \
+    -o "$out/ipad-bootloader-helper"
+ldid -S "$out/ipad-bootloader-helper"
+scripts/sources-digest "$device" > "$out/SOURCES"
+(cd "$out" && sha256sum ipad-boot ipad-ioreg ipad-partition ipad-bootloader-helper "${built[@]}")

@@ -98,6 +98,39 @@ int main(int argc, char **argv)
     screen_starting(&c);
     CHECK(box(&x0, &x1, &y0, &y1) > 0 && x0 >= 16 && x1 <= SH - 17);
     save(dir, "starting");
+    {
+        static const char *const why[] = {"Linux (partition 3): no /boot/payload.bin",
+                                          "Debian (partition 4): its journal needs recovery (Linux did not stop "
+                                          "cleanly), far too long for one line",
+                                          "Alpine (partition 5): /boot/payload.bin is not a payload", "four", "five"};
+        screen_nothing(&c, why, 5);
+        CHECK(box(&x0, &x1, &y0, &y1) > 0 && x0 >= 16 && x1 <= SH - 17 && y1 < SW - 16);
+        save(dir, "nothing");
+        screen_nothing(&c, why, 0);
+        CHECK(box(&x0, &x1, &y0, &y1) > 0 && x0 >= 16 && x1 <= SH - 17 && y1 < SW - 16);
+    }
+    {
+        static const struct menu_entry systems[] = {
+            {"Nerves", "Linux, partition 3"},
+            {"Buildroot", "Root, partition 4"},
+            {"Debian bookworm with a very long label that will not fit in one row", "Debian, partition 5"},
+            {"Alpine", "Alpine, partition 6"},
+            {"Fifth", "not shown"},
+        };
+        for (unsigned n = 1; n <= 5; n++) {
+            screen_menu(&c, systems, n, n > 1 ? 1 : 0, 1800, 5000);
+            CHECK(box(&x0, &x1, &y0, &y1) > 0 && x0 >= 16 && x1 <= SH - 17 && y1 < SW - 16);
+        }
+        screen_menu(&c, systems, 3, 1, 1800, 5000);
+        save(dir, "menu");
+        /* each row's middle hits that row; above, below, beside and the fifth row miss */
+        for (int r = 0; r < 4; r++)
+            CHECK(screen_menu_hit(&c, 4, 384, 300 + 104 * r + 52) == r);
+        CHECK(screen_menu_hit(&c, 4, 384, 299) == -1 && screen_menu_hit(&c, 4, 384, 300 + 104 * 4) == -1);
+        CHECK(screen_menu_hit(&c, 4, 40, 352) == -1 && screen_menu_hit(&c, 4, 730, 352) == -1);
+        CHECK(screen_menu_hit(&c, 5, 384, 300 + 104 * 4 + 52) == -1);
+        CHECK(screen_menu_hit(&c, 2, 384, 300 + 104 * 2 + 52) == -1);
+    }
     if (!failed)
         printf("screen: the portrait mapping, the countdown's text and every screen within the display\n");
     return failed;

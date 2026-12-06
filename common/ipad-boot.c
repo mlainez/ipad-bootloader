@@ -8,14 +8,19 @@
  *   console  run by launchd, kept alive (local.ipad-bootloader.console): a
  *            root login shell on the dock UART
  *   status   configuration, state, mode and the end of the log
+ *   systems  the Linux systems the helper finds on the flash
  *   stop     keep iOS up: ends the daemon's escape window in bootloader mode
- *   boot     reset the failure count and start Linux now
+ *   boot [N] reset the failure count and start Linux now (system N: its partition)
  *   reset    reset the failure count and forget the used request token
  *   enable   headless iOS and automatic start from the next restart
  *   disable  the normal home screen from the next restart
  *
+ * When the helper lists the systems on the flash (its "systems" command), the daemon
+ * shows "Nothing to boot" when none can start, counts down to the one there is, or shows
+ * a menu of them, tap to start one, counting down to the one started last.
+ *
  * The decisions are in bootlogic.c. Log lines go out with write(), whole,
- * so that none is lost or split at an exec. Nothing here divides: the A4
+ * so that none is lost or split at an exec, and to iOS's system log. Nothing here divides: the A4
  * has no divide instruction and no helper is linked. */
 #include "bootlogic.h"
 #include "device.h"
@@ -55,6 +60,7 @@ extern int socket(int, int, int), bind(int, const void *, unsigned), listen(int,
 extern int accept(int, void *, unsigned *), setsockopt(int, int, int, const void *, unsigned);
 extern int poll(void *, unsigned, int);
 extern int gettimeofday(void *, void *);
+extern void openlog(const char *, int, int), syslog(int, const char *, ...);
 
 /* IOMobileFramebuffer, IOSurface (private frameworks), IOKit's HID event system and
  * CoreFoundation's run loop, as iOS 5 exports them */
@@ -70,6 +76,10 @@ extern unsigned char IOHIDEventSystemOpen(void *sys, void (*cb)(void *, void *, 
                                           void *refcon, void *unused);
 extern unsigned IOHIDEventGetType(void *event);
 extern long IOHIDEventGetIntegerValue(void *event, unsigned field);
+extern float IOHIDEventGetFloatValue(void *event, unsigned field);
+extern const void *IOHIDEventGetChildren(void *event);
+extern long CFArrayGetCount(const void *array);
+extern const void *CFArrayGetValueAtIndex(const void *array, long index);
 extern int CFRunLoopRunInMode(const void *mode, double seconds, unsigned char return_after_source);
 extern const void *kCFRunLoopDefaultMode;
 
@@ -93,6 +103,7 @@ extern const void *kCFRunLoopDefaultMode;
 #define CONF "/etc/ipad-bootloader.conf"
 #define STATE_DIR "/var/db/ipad-bootloader"
 #define STATE STATE_DIR "/state"
+#define LAST_SYSTEM STATE_DIR "/system"
 #define STOP "/var/run/ipad-boot.stop"
 #define STATUS "/var/run/ipad-boot.status"
 #define LAUNCHCTL "/bin/launchctl"
@@ -130,6 +141,8 @@ static void note_v(int echo, const char *format, va_list args)
         n = 0;
     if ((size_t)at + (size_t)n > sizeof(line) - 2)
         n = (int)(sizeof(line) - 2 - (size_t)at);
+    line[at + n] = 0;
+    syslog(5, "%s", line + at); /* LOG_NOTICE */
     line[at + n] = '\n';
     fd = open(LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
@@ -308,20 +321,103 @@ static void boot_complete(void)
         IOObjectRelease(root);
 }
 
-static int helper_boot(const char *helper)
+/* the helper's boot, of system N (its partition) when N is not 0 */
+static int helper_boot(const char *helper, unsigned n)
 {
     int status;
-    char *args[] = {(char *)helper, "boot", 0};
+    char number[12];
+    char *args[] = {(char *)helper, "boot", n ? number : 0, 0};
+    snprintf(number, sizeof(number), "%u", n);
     boot_complete();
-    note("starting Linux: %s boot", helper);
+    note("starting Linux: %s boot %s", helper, n ? number : "");
     status = run(args, 0, 0);
     note("%s boot: exit status %d", helper, status);
+    if (!status && n) {
+        int k = snprintf(number, sizeof(number), "%u\n", n);
+        if (mkdir(STATE_DIR, 0755) == 0 || *__error() == EEXIST)
+            write_file(LAST_SYSTEM, number, (size_t)k);
+    }
     return status;
+}
+
+/* the system started last, 0 when none is recorded */
+static unsigned last_system(void)
+{
+    char buffer[16];
+    unsigned n = 0;
+    if (read_text(LAST_SYSTEM, buffer, sizeof(buffer)) <= 0)
+        return 0;
+    for (const char *c = buffer; *c >= '0' && *c <= '9' && n < 1000; c++)
+        n = n * 10 + (unsigned)(*c - '0');
+    return n;
+}
+
+/* ---- the systems on the flash, as the helper lists them ---------------------------- */
+
+#define SYSTEMS_MAX 12
+struct system {
+    unsigned n; /* partition number */
+    int ok;     /* it can start */
+    char partition[40], label[20], detail[128];
+    char title[64], subtitle[96], line[200];
+};
+static struct system systems[SYSTEMS_MAX];
+static char listing[4096];
+
+/* copies the tab- or line-ended field at *P into OUT, moving *P past it */
+static void field(const char **p, char *out, size_t size)
+{
+    size_t n = 0;
+    while (**p && **p != '\t' && **p != '\n') {
+        if (n < size - 1)
+            out[n++] = **p;
+        (*p)++;
+    }
+    out[n] = 0;
+    if (**p == '\t')
+        (*p)++;
+}
+
+/* the helper's "systems": how many it lists, or -1 when it has no such command */
+static int list_systems(const char *helper)
+{
+    char *args[] = {(char *)helper, "systems", 0};
+    char status[16], number[8];
+    int count = 0, code = run(args, listing, sizeof(listing));
+    if (code == 64 || code < 0)
+        return -1;
+    for (const char *p = listing; *p && count < SYSTEMS_MAX;) {
+        if (p[0] == 's' && p[1] == 'y' && p[2] == 's' && p[3] == 't' && p[4] == 'e' && p[5] == 'm' && p[6] == '\t') {
+            struct system *s = &systems[count];
+            p += 7;
+            field(&p, number, sizeof(number));
+            field(&p, status, sizeof(status));
+            field(&p, s->partition, sizeof(s->partition));
+            field(&p, s->label, sizeof(s->label));
+            field(&p, s->detail, sizeof(s->detail));
+            s->n = 0;
+            for (const char *c = number; *c >= '0' && *c <= '9'; c++)
+                s->n = s->n * 10 + (unsigned)(*c - '0');
+            s->ok = !strcmp(status, "ok");
+            snprintf(s->title, sizeof(s->title), "%s", s->label[0] ? s->label : s->partition);
+            snprintf(s->subtitle, sizeof(s->subtitle), "Partition %u (%s)", s->n, s->partition);
+            snprintf(s->line, sizeof(s->line), "%s (partition %u): %s", s->partition, s->n, s->detail);
+            if (s->n)
+                count++;
+        }
+        while (*p && *p != '\n')
+            p++;
+        if (*p)
+            p++;
+    }
+    return count;
 }
 
 /* ---- the boot prompt: the display, the Home button, ipad-hold ---------------------- */
 
 static void *surface;
+/* the upright iPad's width and height in pixels (the surface is turned) */
+static unsigned portrait_w = 768, portrait_h = 1024;
 /* a frame, drawn here and then copied to the surface whole, so that nothing flickers */
 static uint32_t frame[1024 * 768];
 
@@ -336,12 +432,19 @@ static int screen_open(void)
         note("daemon: no display surface to draw on");
         return -1;
     }
+    portrait_w = (unsigned)IOSurfaceGetHeight(surface);
+    portrait_h = (unsigned)IOSurfaceGetWidth(surface);
     return 0;
 }
 
-enum shown { SHOW_COUNTDOWN, SHOW_BOOTLOADER, SHOW_STARTING };
+enum shown { SHOW_COUNTDOWN, SHOW_BOOTLOADER, SHOW_STARTING, SHOW_NOTHING, SHOW_MENU };
 
-/* WHAT: for the countdown, MS of TOTAL milliseconds gone */
+static const char *nothing_lines[SCREEN_NOTHING_LINES];
+static unsigned nothing_count;
+static struct menu_entry menu[SCREEN_MENU_ROWS];
+static unsigned menu_system[SCREEN_MENU_ROWS], menu_count, menu_selected;
+
+/* WHAT: for the countdown and the menu, MS of TOTAL milliseconds gone */
 static void show(enum shown what, unsigned ms, unsigned total, const char *reason)
 {
     unsigned seed = 0;
@@ -353,6 +456,10 @@ static void show(enum shown what, unsigned ms, unsigned total, const char *reaso
         screen_countdown(&c, ms, total);
     else if (what == SHOW_BOOTLOADER)
         screen_bootloader(&c, reason);
+    else if (what == SHOW_NOTHING)
+        screen_nothing(&c, nothing_lines, nothing_count);
+    else if (what == SHOW_MENU)
+        screen_menu(&c, menu, menu_count, menu_selected, ms, total);
     else
         screen_starting(&c);
     if (IOSurfaceLock(surface, 0, &seed))
@@ -365,11 +472,31 @@ static void show(enum shown what, unsigned ms, unsigned total, const char *reaso
 }
 
 static volatile int home_pressed;
+/* a tap: where the finger lifted, in portrait pixels */
+static volatile int tapped, tap_x, tap_y;
+
+/* a finger of the touch screen: its position, normalised to the upright iPad (the Home button
+ * at the bottom, 0 0 the top left), and whether it touches; mask bit 0x2: that changed. A
+ * tap is where the finger lifts. */
+static void on_finger(void *finger)
+{
+    if (!(IOHIDEventGetIntegerValue(finger, 0xB0007) & 0x2) || IOHIDEventGetIntegerValue(finger, 0xB0009))
+        return;
+    tap_x = (int)(IOHIDEventGetFloatValue(finger, 0xB0000) * (float)portrait_w);
+    tap_y = (int)(IOHIDEventGetFloatValue(finger, 0xB0001) * (float)portrait_h);
+    tapped = 1;
+}
 
 /* keyboard events (type 3): usage page 0x0c, usage 0x40 is the Home button, down 1 */
 static void on_hid(void *target, void *refcon, void *service, void *event)
 {
     (void)target, (void)refcon, (void)service;
+    if (IOHIDEventGetType(event) == 11) { /* the touch screen: a hand, its fingers as children */
+        const void *fingers = IOHIDEventGetChildren(event);
+        if (fingers && CFArrayGetCount(fingers) == 1)
+            on_finger((void *)CFArrayGetValueAtIndex(fingers, 0));
+        return;
+    }
     if (IOHIDEventGetType(event) == 3 && IOHIDEventGetIntegerValue(event, 0x30000) == 0x0c &&
         IOHIDEventGetIntegerValue(event, 0x30001) == 0x40 && IOHIDEventGetIntegerValue(event, 0x30002) == 1)
         home_pressed = 1;
@@ -379,7 +506,7 @@ static void hid_open(void)
 {
     void *sys = IOHIDEventSystemCreate(0);
     if (!sys || !IOHIDEventSystemOpen(sys, on_hid, 0, 0, 0))
-        note("daemon: no HID event system: the Home button is not read");
+        note("daemon: no HID event system: the Home button and the touch screen are not read");
 }
 
 /* the listener on 127.0.0.1:HOLD_PORT, or -1 */
@@ -437,7 +564,8 @@ static unsigned long long now_ms(void)
 static int stay(int hold, const char *reason, const char *label)
 {
     char line[160];
-    show(SHOW_BOOTLOADER, 0, 0, label);
+    if (label)
+        show(SHOW_BOOTLOADER, 0, 0, label);
     if (hold < 0)
         return 0;
     snprintf(line, sizeof(line), "ipad-bootloader: staying in iOS (%s)\n", reason);
@@ -469,8 +597,11 @@ static int daemon_run(void)
     if (s.failures > failures)
         note("daemon: iOS is back less than %u s after the last automatic start: %u failed in a row", c.min_uptime,
              s.failures);
+    unsigned last = last_system();
     if (c.helper[0]) {
-        char *args[] = {c.helper, "request", 0};
+        char number[12];
+        char *args[] = {c.helper, "request", last ? number : 0, 0};
+        snprintf(number, sizeof(number), "%u", last);
         int status = run(args, answer, sizeof(answer));
         if (status == 64) {
             note("daemon: %s has no one-shot requests", c.helper);
@@ -515,13 +646,57 @@ static int daemon_run(void)
                                                                   : "No Linux installed");
     }
 
+    /* the systems on the flash, when the helper lists them */
+    unsigned chosen = 0;
+    int listed = list_systems(c.helper);
+    menu_count = 0;
+    for (int i = 0; i < listed; i++) {
+        note("daemon: %s %s", systems[i].ok ? "can start" : "cannot start", systems[i].line);
+        if (systems[i].ok && menu_count < SCREEN_MENU_ROWS) {
+            menu[menu_count].title = systems[i].title;
+            menu[menu_count].detail = systems[i].subtitle;
+            menu_system[menu_count++] = systems[i].n;
+        }
+    }
+    if (listed >= 0 && !menu_count) {
+        nothing_count = 0;
+        for (int i = 0; i < listed && nothing_count < SCREEN_NOTHING_LINES; i++)
+            nothing_lines[nothing_count++] = systems[i].line;
+        note("daemon: bootloader mode: nothing to boot (no partition holds an ext4 with /boot/payload.bin)");
+        set_status("bootloader", "nothing to boot: no partition holds an ext4 with /boot/payload.bin");
+        show(SHOW_NOTHING, 0, 0, 0);
+        return stay(hold, "nothing to boot", 0);
+    }
+    menu_selected = 0;
+    for (unsigned i = 0; i < menu_count; i++)
+        if (menu_system[i] == last)
+            menu_selected = i;
+    if (menu_count)
+        chosen = menu_system[menu_selected];
+
     set_status("window", "escape window open: the Home button, ipad-hold or ipad-boot stop keeps iOS up");
-    note("daemon: escape window of %u s; the Home button, ipad-hold or ipad-boot stop keeps iOS up", c.window);
+    note("daemon: escape window of %u s; the Home button, ipad-hold or ipad-boot stop keeps iOS up%s", c.window,
+         menu_count > 1 ? "; a tap on the menu starts that system" : "");
+    tapped = 0;
     unsigned long long start = now_ms();
     for (unsigned total = c.window * 1000;;) {
         unsigned long long gone = now_ms() - start;
         unsigned ms = gone > total ? total : (unsigned)gone;
-        show(SHOW_COUNTDOWN, ms, total, 0);
+        if (menu_count > 1)
+            show(SHOW_MENU, ms, total, 0);
+        else
+            show(SHOW_COUNTDOWN, ms, total, 0);
+        if (menu_count > 1 && tapped) {
+            int row = screen_menu_hit(&(struct canvas){0, portrait_h, portrait_w, 0}, menu_count, tap_x, tap_y);
+            tapped = 0;
+            if (row >= 0) {
+                menu_selected = (unsigned)row;
+                chosen = menu_system[row];
+                note("daemon: %s chosen on the screen", menu[row].title);
+                show(SHOW_MENU, total, total, 0);
+                break;
+            }
+        }
         const char *why = 0, *label = 0;
         if (exists(STOP)) {
             unlink(STOP);
@@ -551,7 +726,7 @@ static int daemon_run(void)
         return 1;
     }
     set_status("booting", "the helper is starting Linux");
-    if (helper_boot(c.helper)) {
+    if (helper_boot(c.helper, chosen)) {
         state_boot_failed(&s);
         save_state(&s);
         note("daemon: bootloader mode: the helper did not start Linux (failures %u of %u)", s.failures,
@@ -701,11 +876,21 @@ static int stop(void)
     return 0;
 }
 
+static const char *argument; /* the command's argument, if any */
+
 static int boot(void)
 {
     struct config c;
     struct state s;
+    unsigned n = 0;
     int code;
+    for (const char *a = argument; a && *a; a++) {
+        if (*a < '0' || *a > '9' || n > 99) {
+            out("usage: ipad-boot boot [N], N a partition number (ipad-boot systems)\n");
+            return 64;
+        }
+        n = n * 10 + (unsigned)(*a - '0');
+    }
     load_config(&c);
     if (!c.helper[0]) {
         out("no helper in " CONF "\n");
@@ -718,11 +903,39 @@ static int boot(void)
         return 1;
     say("boot: failures reset; starting Linux with %s boot", c.helper);
     set_status("booting", "ipad-boot boot");
-    code = helper_boot(c.helper);
+    code = helper_boot(c.helper, n);
     set_status(code ? "bootloader" : "linux", code ? "the helper did not start Linux" : "ipad-boot boot");
     if (code)
         say("boot: the helper did not start Linux (exit status %d); see its log", code);
     return code ? 1 : 0;
+}
+
+static int list(void)
+{
+    struct config c;
+    char line[300];
+    int count;
+    load_config(&c);
+    if (!c.helper[0]) {
+        out("no helper in " CONF "\n");
+        return 1;
+    }
+    count = list_systems(c.helper);
+    if (count < 0) {
+        snprintf(line, sizeof(line), "%s does not list systems: it starts the one it knows\n", c.helper);
+        out(line);
+        return 0;
+    }
+    if (!count)
+        out("no partition holds an ext4 file system\n");
+    for (int i = 0; i < count; i++) {
+        snprintf(line, sizeof(line), "%u  %-10s %-16s %s\n", systems[i].n, systems[i].ok ? "can start" : "cannot",
+                 systems[i].title, systems[i].ok ? systems[i].subtitle : systems[i].line);
+        out(line);
+    }
+    snprintf(line, sizeof(line), "last started: %u\n", last_system());
+    out(line);
+    return 0;
 }
 
 static int reset(void)
@@ -834,12 +1047,16 @@ int main(int argc, char **argv)
     } commands[] = {
         {"daemon", daemon_run}, {"console", console}, {"status", status}, {"stop", stop},
         {"boot", boot},         {"reset", reset},     {"enable", enable}, {"disable", disable},
+        {"systems", list},
     };
-    if (argc == 2)
+    openlog("ipad-boot", 0x01, 3 << 3); /* LOG_PID, LOG_DAEMON */
+    if (argc == 3 && !strcmp(argv[1], "boot"))
+        argument = argv[2];
+    if (argc == 2 || argument)
         for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
             if (!strcmp(argv[1], commands[i].name))
                 return commands[i].run();
-    out("usage: ipad-boot status|stop|boot|reset|enable|disable\n"
+    out("usage: ipad-boot status|systems|stop|boot [N]|reset|enable|disable\n"
         "       (daemon and console are run by launchd)\n");
     return 64;
 }

@@ -1,11 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# One SHA-256 over every file the prebuilt iOS program is built from.
-# prebuilt/SOURCES records it; scripts/test fails when they differ.
+# scripts/sources-digest [DEVICE]: one SHA-256 over every file prebuilt/DEVICE is built from
+# (default ipad1_1): the shared iOS sources and the device's directory, its documentation and
+# package files aside. prebuilt/DEVICE/SOURCES records it; scripts/test fails when they differ.
 set -eu
 cd "$(dirname "$0")/.."
-{ echo common/bootlogic.c; echo common/bootlogic.h; echo common/ipad-boot.c; echo ipad1/device.h;
-  echo common/screen.c; echo common/screen.h; echo common/fonts.c;
-  echo ios/lib/ioreg_text.c; echo ios/lib/ioreg_text.h; echo ios/ioreg/ipad-ioreg.c;
-  echo ios/lib/start.s; echo scripts/build-ios; } |
+device=${1:-ipad1_1}
+{ find common ios -type f \( -name '*.c' -o -name '*.h' -o -name '*.s' -o -name '*.S' \) -not -path '*/test/*'
+  find "devices/$device" -type f -not -name '*.md' -not -path '*/debian/*' -not -name '*.plist' \
+      -not -name '*.conf' -not -name '*.list' -not -name 'derive.py'
+  find "devices/$device" -type f -name entitlements.plist
+  echo scripts/build-ios; } |
     LC_ALL=C sort | while read -r f; do sha256sum "$f"; done | sha256sum | cut -d' ' -f1

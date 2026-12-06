@@ -1,159 +1,188 @@
 # ipad-bootloader
 
-Jailbroken iOS as a headless boot loader for Linux on old iPads. This
-repository has the iPad 1 part: an `iPad1,1` (K48AP) on iOS 5.1.1 (9B206),
-untethered by Absinthe, with a Linux launcher installed
-([nerves_system_ipad1_1](../nerves_system_ipad1_1) or the Buildroot launcher,
-packages `local.nerves.ipad1` / `local.ipad1.buildroot`).
+Turns a jailbroken iPad into a Linux machine whose iOS is its bootloader. At power-on iOS
+starts without its home screen, finds the Linux systems on the flash, shows a countdown (or a
+menu, when there are several) and starts one. Every Linux restart comes back through Apple's
+boot ROM and iOS, and so into Linux again. iOS stays the way back: the Home button during the
+countdown keeps it up, with SSH over the USB cable and a root shell on the dock UART.
 
-With the package installed, the iPad powers on into iOS without its user
-interface (no SpringBoard, Bluetooth, media or location services), shows an
-autoboot countdown on the screen, then starts Linux through the launcher's helper
-(`<helper> boot`): the same flash checks, slot choice and `k48ap-hold` as
-when tapping the launcher's icon. Every Linux restart comes back through
-Apple's boot ROM and iOS, and so into Linux again.
+This repository holds the bootloader, the installer, and the tools that partition the flash
+and write Linux systems into it over USB. It does not hold Linux: any system that follows
+[docs/IMAGES.md](docs/IMAGES.md) boots.
 
-The Home button during the countdown, or `scripts/ipad-hold` on a computer
-connected by USB, stops the autoboot. iOS then stays reachable in bootloader
-mode: SSH over the USB cable (`scripts/ipad-ssh`) or Wi-Fi, and a root shell
-on the dock connector's UART.
+| Device | iOS | Status |
+|---|---|---|
+| iPad 1 (`iPad1,1`, K48AP) | 5.1.1 (9B206), Absinthe | supported ([devices/ipad1_1](devices/ipad1_1)) |
+| iPad 2 Wi-Fi (`iPad2,1`, K93AP) | 9.3.5 (13G36) | to port ([devices/ipad2_1](devices/ipad2_1/README.md)) |
+
+## What you need
+
+- A supported iPad, jailbroken, with OpenSSH installed from Cydia. Wi-Fi is not needed.
+- A computer running Linux or macOS with Python 3, OpenSSH and usbmuxd (macOS has it; on
+  Linux, the `usbmuxd` package), and the iPad's USB cable.
+- A Linux system for the iPad: an ext4 image with `/boot/payload.bin` (docs/IMAGES.md).
 
 ## Install
 
-What you need:
+```sh
+./install                          # or: ./install --ipsw FILE --image system.ext4
+```
 
-- an `iPad1,1` on iOS 5.1.1 (9B206), jailbroken (Absinthe), with OpenSSH
-  installed from Cydia;
-- a computer running Linux or macOS with Python 3, OpenSSH and usbmuxd
-  (macOS has it; on Linux, the `usbmuxd` package), and the iPad's USB cable.
+The installer talks to the iPad over the cable (usbmux) and goes step by step. Every step
+checks first and reports what it found. Anything that changes the iPad is described and asked
+for, then verified. Run it again at any time: it starts from the checks and skips what is
+done.
 
-Wi-Fi is not needed. Then, from a clone of this repository:
+1. **Connect and check:** the model and iOS build (anything but a supported device stops
+   here), the flash (anything but the supported NAND stops here, before a single write), the
+   battery (at least 50 %, or on a charger), free space. It offers to let this computer log
+   in with its own key, to give sshd an ed25519 host key (current SSH clients refuse iOS 5's
+   SHA-1 ones), and to change the jailbreak's default root password.
+2. **Recovery data:** the partition table and LwVM header, saved on this computer
+   (`~/.local/share/ipad-bootloader/UDID/`), and whether Apple still signs the iOS version, so
+   that an iTunes restore can return to stock. Back up the iPad with iTunes first.
+3. **Apple's boot files:** the restore image from Apple's server (or `--ipsw`), checked. The
+   iBSS and iBEC the boot needs are derived from it on this computer and checked against
+   `devices/<device>/bootchain/expected.txt`. They are Apple's code: they stay on this
+   computer and the iPad, never in this repository.
+4. **The Linux partition:** taken from the end of iOS's Data partition, out of its free
+   space, without touching its files. Planned and checked on the iPad, then written, then the
+   iPad restarts and the result is checked (see [Partitions](#partitions)).
+5. **The launcher:** the `ipad-bootloader` package, built here (`scripts/build`) with Apple's
+   files from step 3, installed with dpkg. It changes nothing at boot yet.
+6. **The Linux system:** `--image FILE` written into the Linux partition, read back, and
+   checked by the launcher (it must find a payload it can start).
+7. **Trial boot:** Linux starts once from the normal iOS; you confirm it came up, then
+   restart into iOS.
+8. **Bootloader mode:** iOS starts headless from the next restart, and Linux starts by
+   itself.
+
+## At boot
+
+About 55 s after power-on the screen shows one of:
+
+| The flash holds | The screen |
+|---|---|
+| no partition with a system to start | **Nothing to boot**, with what each ext partition lacks; iOS stays up |
+| one system | the **Autoboot** countdown (5 s), then that system |
+| several systems | **Choose a system**: tap one; the countdown starts the one started last |
+
+Stopping in iOS:
+
+- **Home** during the countdown or the menu;
+- **`scripts/ipad-hold`** on a computer connected by USB, run before power-on: it waits for
+  the countdown and stops it. It works only over the cable, never over Wi-Fi;
+- **three quick returns** from Linux in a row (sooner than 3 minutes): iOS stays up instead of
+  looping; `ipad-boot reset` clears the count;
+- **from Linux**, a reboot with a `bootloader` request in `/boot/next` (docs/IMAGES.md).
+
+In iOS:
 
 ```sh
-./install            # or ./install --ipsw FILE, with Apple's restore image
+scripts/ipad-ssh                   # a root shell over the USB cable; a command may follow
+scripts/ipad-log                   # the end of the bootloader's logs and its status
+scripts/ipad-ssh ipad-boot status  # configuration, state, why iOS is up
+scripts/ipad-ssh ipad-boot systems # the systems it finds: partition, status, label
+scripts/ipad-ssh ipad-boot boot 4  # start the system in partition 4 now
 ```
 
-The installer talks to the iPad over the cable (usbmux) and goes step by
-step. Every step checks first and reports what it found; anything that
-changes the iPad is described and asked for, then verified. It can be run
-again at any time: it starts from the checks and resumes where it stopped.
+The bootloader also logs to syslog (`idevicesyslog` shows it on a paired computer). The dock
+connector's UART (`/dev/tty.iap`, 9600 8N1) gives a root shell, without a password, while iOS
+is up in bootloader mode.
 
-1. **Connect and check**: the model and iOS build, the flash (anything but
-   the supported Micron NAND stops here, before a single write), the
-   battery, free space. It offers to let this computer log in with its own
-   key, to give sshd an ed25519 host key (current SSH clients refuse iOS
-   5's own SHA-1 ones), and to change the jailbreak's default root password.
-2. **Recovery data**: the partition table and LwVM header, saved on this
-   computer (`~/.local/share/ipad-bootloader/UDID/`); whether Apple still
-   signs iOS 5.1.1, so that an iTunes restore can return to stock; and a
-   reminder to back up the iPad first.
-3. **Apple's boot files**: the iOS 5.1.1 restore image from Apple's server
-   (or `--ipsw`), checked, and the iBSS and iBEC the boot needs, patched on
-   this computer and checked against `ios/bootchain/expected.txt`. They are
-   Apple's code: they stay on this computer and the iPad.
-4. Make the Linux partition (to come).
-5. Install the launcher (to come).
-6. Trial boot of Linux (to come).
-7. Turn iOS into the bootloader (to come).
+`ipad-boot disable` brings the home screen back now and from the next restart;
+`ipad-boot enable` turns bootloader mode on again. Removing the package
+(`dpkg -r local.ipad-bootloader.ipad1`) does the same as disable.
 
-## What it does at boot
+## Partitions
 
-`/usr/libexec/ipad-boot daemon` runs once at boot (`local.ipad-bootloader`
-LaunchDaemon) and logs to `/var/log/ipad-bootloader.log`:
+Each Linux system lives in a partition of its own; the installer makes the first, named
+`Linux`. `./partition` lists, adds and removes them, over the cable:
 
-1. reads `/etc/ipad-bootloader.conf`; does nothing when `enabled` is not
-   `yes`;
-2. counts the previous automatic start as failed when iOS came back sooner
-   than `min_uptime` seconds (default 180) after it;
-3. asks the helper for a one-shot request (`<helper> request`): `bootloader`
-   keeps iOS up once; this is how Linux reboots "to the bootloader";
-4. after `max_failures` failed starts in a row (default 3), keeps iOS up
-   instead of looping;
-5. otherwise counts down on the screen (`window`, default 5 s) and starts
-   Linux, unless the Home button, `ipad-hold` or `ipad-boot stop` stops it.
-
-When iOS stays up, `/var/run/ipad-boot.status` says why. See
-[docs/DESIGN.md](docs/DESIGN.md).
-
-## Build and install
-
-```
-scripts/build                  # build/ipad-bootloader-ipad1_<version>_iphoneos-arm.deb
-scripts/install root@IPAD      # over SSH; needs a launcher package installed
-scripts/test                   # host tests
+```sh
+./partition list                   # the table, what each partition holds, the free ranges
+./partition add Debian 2048        # a new partition of 2048 MiB
+./partition remove Debian          # it and everything in it
+./partition remove Debian --keep-free   # leave its range free instead of giving it to Data
+./partition grow-data              # Data's filesystem to the size of its partition
+./flash --partition Debian debian.ext4  # write a system into it
 ```
 
-`scripts/build` packages `prebuilt/ipad-boot`. It rebuilds it
-(`scripts/build-ios`) when its sources changed, which needs the iOS
-toolchain named in a git-ignored `local.conf`:
+A new partition comes from a free range when one is large enough, otherwise from the end of
+Data, which always keeps 1 GiB free. A removed partition's range goes back to Data when it is
+next to Data (`grow-data` then grows its filesystem, which `./partition remove` offers), or
+stays free for the next `add`. Sizes are whole LwVM chunks (16 MiB on the iPad 1); the table
+holds 12 partitions at most.
+
+How a change is made safe:
+
+- **System and Data are iOS's.** System is never changed; Data only shrinks out of its free
+  space or grows; neither is ever removed.
+- **Planned, then checked independently.** `ipad-partition` (on the iPad) computes the new
+  table, then a separate check compares it with the current one: every entry not meant to
+  change is byte-identical, and the new one is whole chunks where the plan says. Nothing is
+  written unless both agree.
+- **Asked for.** The plan is shown first. Removing asks you to type the partition's name and
+  is refused while the partition is mounted or open.
+- **Saved first.** The table sectors and the LwVM header are saved on this computer before
+  every write (`~/.local/share/ipad-bootloader/UDID/gpt-*.bin`, `lwvm-*.bin`).
+- **Written in order and read back.** The backup entries, the backup header, the primary
+  header, then the primary entries, each one compared before it is written and read back
+  after. A lock stops two runs at once.
+- **One change per restart.** iOS sees a new table only after a restart, so the tool refuses
+  further changes until then. It restarts the iPad and checks the result against the plan.
+- **Numbers shift.** Removing a partition renumbers the ones after it; the tool says which.
+
+## Build
+
+Building needs an Ubuntu (or Debian) environment with clang, cctools' `ld64`, `ldid`, and
+`arm-linux-gnueabihf-gcc` for the bare-metal parts; on another distribution, a distrobox does
+it. Name the iOS linker and ldid in a git-ignored `local.conf`:
 
 ```
 IOS_LD=/path/to/cctools/bin/arm-apple-darwin11-ld
 LDID=/path/to/ldid
 ```
 
-Installing stops SpringBoard and the other services of
-[ipad1/disable.list](ipad1/disable.list) at once (the screen freezes or goes
-dark; SSH stays) and starts the serial console. From the next restart the
-iPad starts Linux by itself. Install over SSH, not from Cydia: Cydia stops
-with SpringBoard.
+```sh
+scripts/build-ios ipad1_1          # rebuild prebuilt/ipad1_1 from the sources
+scripts/build APPLE_DIR ipad1_1    # the .deb, with Apple's files from APPLE_DIR
+scripts/test                       # every check, for every device
+scripts/make-payload ZIMAGE DTB [INITRAMFS] payload.bin
+```
 
-## Getting back to iOS
+`prebuilt/<device>/` holds the iOS programs built from this repository's sources, with a
+digest of those sources: `scripts/test` fails when it is stale, and rebuilds and compares
+the bytes when the toolchain is there. The installer uses `prebuilt/`, so installing needs no
+toolchain.
 
-- **The autoboot countdown**: about 55 s after power-on the screen shows
-  "Autoboot" with a progress bar for `window` seconds (5 by default; set it
-  in `/etc/ipad-bootloader.conf`). Press **Home** during it to stay in iOS
-  for this boot.
-- **ipad-hold, over USB**: run `scripts/ipad-hold` on a computer, then
-  connect the iPad by USB or power it on. It waits for the countdown and
-  stops it, then exits. It reaches the iPad only over the cable (usbmux):
-  the iPad's side listens on 127.0.0.1 alone, so nothing on Wi-Fi can stop
-  a boot. `ipad-boot stop` during the countdown (serial console or SSH) does
-  the same.
-- **Failures**: three quick returns from Linux in a row keep iOS up by
-  themselves; `ipad-boot reset` clears the count.
-- **From Linux**: a reboot with a `bootloader` request keeps iOS up once
-  (needs a helper with the `request` command; see docs/DESIGN.md).
-- **For good**: `ipad-boot disable` brings SpringBoard and the other services
-  back now and keeps them from the next restart; `ipad-boot enable` turns
-  bootloader mode on again. `dpkg -r local.ipad-bootloader.ipad1` does the
-  same as disable and removes the package.
-- **Serial console**: a root shell on the dock connector's UART
-  (`/dev/tty.iap`) at 9600 baud, 8N1, no flow control, from a UART adapter
-  on the dock's serial pins. The first characters after the
-  adapter is connected can be lost: press Enter. It runs in bootloader mode
-  only, since iapd, which owns that UART, is disabled with it. Anyone with
-  the dock connector gets a root shell without a password.
-- **SSH over the USB cable**: `scripts/ipad-ssh` (a command may follow).
-  No Wi-Fi and no pairing needed: iOS tunnels TCP over its USB connection
-  (usbmux), and the computer needs usbmuxd (built into macOS; on Linux the
-  `usbmuxd` package). `ipad-ssh` is `ssh` with
-  `-o ProxyCommand="scripts/usbmux-connect 22"`; with libimobiledevice's
-  `iproxy` instead: `iproxy 2222 22`, then
-  `ssh -p 2222 root@localhost`. The password is the jailbreak's root
-  password (`alpine` unless it was changed: change it with `passwd`).
-  The package gives sshd an ed25519 host key, since current SSH clients
-  refuse iOS 5's own RSA and DSA keys (SHA-1).
-- **SSH over Wi-Fi**: on the networks iOS already knows.
+## Layout
 
-`ipad-boot status` shows the configuration, the state, the current mode and
-the end of the log; `ipad-boot boot` starts Linux now and resets the failure
-count.
+| Path | |
+|---|---|
+| `install`, `partition`, `flash` | the computer-side tools |
+| `host/ipadkit/` | their Python package: steps, the device descriptions, usbmux, SSH |
+| `common/` | `ipad-boot`: daemon, screens, touch, CLI; the boot decisions |
+| `ios/launcher/` | the helper: finds ext4 systems, checks and stages payloads |
+| `ios/partition/` | `ipad-partition` and its table planner, with host tests |
+| `devices/<device>/` | what one model needs: `device.conf`, `device.h`, the loader, the trampoline, the boot chain, the daemons to disable, the package scripts |
+| `docs/` | [DESIGN.md](docs/DESIGN.md) (how it works), [IMAGES.md](docs/IMAGES.md) (Linux systems) |
+
+Adding a device: [devices/README.md](devices/README.md).
 
 ## Safety
 
-- The Absinthe untether (`com.apple.absinthed.K48.plist`, `jb.plist`) is
-  never touched, nor sshd, Wi-Fi, configd, lockdownd, powerd, notifyd,
-  syslogd, keybagd or mDNSResponder: `scripts/test` and `ipad-boot` itself
-  refuse them in the disable list.
-- Services are disabled through launchd's overrides database
-  (`launchctl unload -w`), never by moving Apple's plists; `launchctl load -w`
-  reverses each one.
-- The package refuses any device but an iPad1,1 on 9B206.
-- If iOS itself stops coming up, DFU and limera1n still reach the device and
-  iOS 5.1.1 can be restored.
+- The jailbreak's untether, sshd, Wi-Fi, configd, lockdownd, powerd, notifyd, syslogd,
+  keybagd and mDNSResponder are never disabled; `scripts/test` and `ipad-boot` itself refuse
+  them in the disable list.
+- Services are disabled through launchd's overrides database (`launchctl unload -w`), never
+  by moving Apple's plists.
+- The package and every tool refuse any device and iOS build but the supported ones, and any
+  flash but the measured one.
+- If iOS itself stops coming up, DFU and limera1n still reach the iPad 1, and iOS 5.1.1 can be
+  restored with iTunes, which erases it.
 
 ## License
 
-GPL-2.0-only; see [LICENSE](LICENSE). The build conventions, `ios/lib/start.s`
-and `scripts/make-package.py` come from nerves_system_ipad1_1.
+GPL-2.0-only; see [LICENSE](LICENSE). The build conventions, `ios/lib/start.s` and
+`scripts/make-package.py` come from nerves_system_ipad1_1.

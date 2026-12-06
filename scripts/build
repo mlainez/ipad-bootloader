@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Build the ipad-bootloader-ipad1 package into build/.
+# Build a device's ipad-bootloader package into build/ (./install does this itself).
 #
-#   scripts/build
+#   scripts/build APPLE [DEVICE]          DEVICE: a directory of devices/ (default ipad1_1)
 #
-# The package takes ipad-boot from prebuilt/. When prebuilt/ is older than
-# its sources, it is rebuilt first with scripts/build-ios, which needs the
-# iOS toolchain named in local.conf (IOS_LD, LDID).
+# APPLE: the directory Apple's patched loaders were derived into (the installer's
+# ~/.local/share/ipad-bootloader/UDID/apple, or derive.py's OUT). The package takes the iOS
+# programs from prebuilt/DEVICE. When those are older than their sources, they are rebuilt
+# first with scripts/build-ios, which needs the iOS toolchain named in local.conf (IOS_LD,
+# LDID).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 version=$(cat VERSION)
-if [ "$(cat prebuilt/SOURCES 2>/dev/null)" != "$(scripts/sources-digest)" ]; then
-    echo "==> prebuilt/ipad-boot is older than its sources: rebuilding it"
-    scripts/build-ios
+device=${2:-ipad1_1}
+[ $# -ge 1 ] && [ $# -le 2 ] && [ -d "$1" ] || { echo "usage: scripts/build APPLE [DEVICE]" >&2; exit 2; }
+if [ "$(cat "prebuilt/$device/SOURCES" 2>/dev/null)" != "$(scripts/sources-digest "$device")" ]; then
+    echo "==> prebuilt/$device is older than its sources: rebuilding it"
+    scripts/build-ios "$device"
 fi
-python3 scripts/make-package.py "$version" prebuilt "build/ipad-bootloader-ipad1_${version}_iphoneos-arm.deb"
+package=$(sed -n 's/^package=//p' "devices/$device/device.conf")
+python3 scripts/make-package.py "$version" "$device" "$1" "build/${package}_${version}_iphoneos-arm.deb"

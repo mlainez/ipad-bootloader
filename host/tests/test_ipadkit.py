@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Host tests of ipadkit's pure parts: the GPT parser on a table made here, and the flash
-check against the profile."""
+"""Host tests of ipadkit's pure parts: the GPT parser on a table made here, the flash check
+against the profile, and the device descriptions."""
 import os
 import struct
 import sys
@@ -9,7 +9,7 @@ import uuid
 import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from ipadkit import flash, gpt  # noqa: E402
+from ipadkit import device, flash, gpt, parts  # noqa: E402
 
 S = gpt.SECTOR
 
@@ -54,11 +54,61 @@ class Gpt(unittest.TestCase):
 
 class Flash(unittest.TestCase):
     def test_check(self):
-        have = "\n".join(flash.profile() + ["extra=1"])
-        self.assertIsNone(flash.check(have))
+        d = device.load("ipad1_1")
+        have = "\n".join(flash.profile(d) + ["extra=1"])
+        self.assertIsNone(flash.check(have, d))
         other = have.replace("device-readid=1174693932", "device-readid=1")
-        self.assertIn("device-readid is 1 here", flash.check(other))
-        self.assertIn("missing", flash.check("\n".join(flash.profile()[1:])))
+        self.assertIn("device-readid is 1 here", flash.check(other, d))
+        self.assertIn("missing", flash.check("\n".join(flash.profile(d)[1:]), d))
+
+
+class Devices(unittest.TestCase):
+    def test_supported(self):
+        ds = device.supported()
+        self.assertTrue(ds)
+        for d in ds:
+            for f in ("device.h", "flash_profile.h", "build-ios.sh", "disable.list", "ipad-bootloader.conf",
+                      "bootchain/derive.py", "bootchain/expected.txt", "debian/preinst"):
+                self.assertTrue(os.path.isfile(d.path(f)), (d.key, f))
+            h = open(d.path("device.h")).read()
+            self.assertIn('#define DEVICE_NAME "%s"' % d.model, h)
+            self.assertIn('#define DEVICE_BUILD "%s"' % d.build, h)
+            self.assertIn('#define DEVICE_IOS "%s"' % d.ios, h)
+            self.assertTrue(d.conf["ipsw_url"].endswith("/" + d.conf["ipsw_name"]))
+            self.assertEqual(len(d.conf["ipsw_sha1"]), 40)
+            self.assertTrue(d.loader_files and d.apple_files)
+        self.assertEqual(device.match("iPad1,1", "9B206").key, "ipad1_1")
+        self.assertIsNone(device.match("iPad1,1", "8J2"))
+        self.assertIsNone(device.match("iPad2,1", "9B206"))
+
+
+class Parts(unittest.TestCase):
+    STATUS = ("pending=no\npartition=1 System 6 271615 1061\npartition=2 Data 271616 3626441 13104\n"
+              "partition=3 Nerves 3626442 3888585 1024\npartition=4 Debian 3888586 4019657 512\n"
+              "fs=3 unknown -\nfs=4 ext My Debian\nchunk_mib=16\nfree=4019658 4023999 16\n"
+              "data_fs_mib=13104\n")
+
+    def table(self, text):
+        out = {}
+        for line in text.splitlines():
+            k, v = line.split("=", 1)
+            out.setdefault(k, []).append(v)
+        return parts.Table(out)
+
+    def test_status(self):
+        t = self.table(self.STATUS)
+        self.assertEqual([p.name for p in t.partitions], ["System", "Data", "Nerves", "Debian"])
+        self.assertEqual(t.named("Debian").device, "/dev/rdisk0s1s4")
+        self.assertEqual(t.named("Debian").label, "My Debian")
+        self.assertEqual(t.named("Debian").contents, "ext4 'My Debian'")
+        self.assertEqual(t.number(3).contents, "neither ext4 nor HFS")
+        self.assertEqual(t.free, [(4019658, 4023999, 16)])
+        self.assertFalse(t.pending)
+        self.assertIsNone(t.named("Linux"))
+        self.assertEqual(len(t.describe()), 1 + 4 + 1 + 1)
+
+    def test_pending(self):
+        self.assertTrue(self.table(self.STATUS.replace("pending=no", "pending=yes")).pending)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@
 #define PANEL RGB(28, 28, 30)
 #define SEPARATOR RGB(56, 56, 58)
 #define TRACK RGB(58, 58, 60)
+#define ACCENT RGB(10, 132, 255)
 
 /* N / D, by shifts and subtractions */
 static unsigned divide(unsigned n, unsigned d)
@@ -210,4 +211,107 @@ void screen_starting(const struct canvas *c)
     canvas_fill(c, BACKGROUND);
     canvas_text(c, &font_title, -1, 440, LABEL, "Booting Linux");
     bar(c, 486, 1, 1);
+}
+
+/* TEXT cut to fit WIDTH in F, with "..." when cut, into OUT */
+static const char *fit(const struct font *f, const char *text, unsigned width, char *out, unsigned size)
+{
+    unsigned n = 0, w = 0, dots = text_width(f, "...");
+    if (text_width(f, text) <= width)
+        return text;
+    while (text[n] && n + 4 < size && w + glyph_of(f, text[n])->advance + dots <= width)
+        w += glyph_of(f, text[n])->advance, out[n] = text[n], n++;
+    out[n++] = '.', out[n++] = '.', out[n++] = '.', out[n] = 0;
+    return out;
+}
+
+static void stop_hint(const struct canvas *c, int y)
+{
+    home_button(c, (int)canvas_width(c) >> 1, y);
+    canvas_text(c, &font_body, -1, y + 80, LABEL, "Press Home to stop");
+    canvas_text(c, &font_small, -1, y + 120, SECONDARY, "or run ipad-hold over USB");
+}
+
+void screen_nothing(const struct canvas *c, const char *const *lines, unsigned n)
+{
+    char cut[128];
+    int px = 72, pw = (int)canvas_width(c) - 2 * px, tx = px + 32, tw = pw - 64, y;
+    if (n > SCREEN_NOTHING_LINES)
+        n = SCREEN_NOTHING_LINES;
+    canvas_fill(c, BACKGROUND);
+    canvas_text(c, &font_title, -1, 250, LABEL, "Nothing to boot");
+    canvas_text(c, &font_small, -1, 300, SECONDARY, n ? "No partition holds a Linux system to start"
+                                                      : "No partition holds an ext4 file system");
+    y = 370;
+    if (n) {
+        int h = 40 + 48 * (int)n;
+        canvas_round_rect(c, px, y, pw, h, 20, PANEL);
+        for (unsigned i = 0; i < n; i++)
+            canvas_text(c, &font_small, tx, y + 54 + 48 * (int)i, SECONDARY,
+                        fit(&font_small, lines[i], (unsigned)tw, cut, sizeof(cut)));
+        y += h + 40;
+    }
+    canvas_round_rect(c, px, y, pw, 264, 20, PANEL);
+    canvas_text(c, &font_label, tx, y + 58, LABEL, "Shell");
+    canvas_text(c, &font_small, tx, y + 98, SECONDARY, "ipad-ssh over USB");
+    canvas_round_rect(c, tx, y + 132, pw - 32, 1, 0, SEPARATOR);
+    canvas_text(c, &font_label, tx, y + 188, LABEL, "Install a system");
+    canvas_text(c, &font_small, tx, y + 228, SECONDARY, "./flash FILE over USB, then restart");
+    canvas_text(c, &font_small, -1, 960, TERTIARY, "iPad bootloader");
+}
+
+#define MENU_X 72
+#define MENU_Y 300
+#define MENU_ROW 104
+
+int screen_menu_hit(const struct canvas *c, unsigned n, int x, int y)
+{
+    if (n > SCREEN_MENU_ROWS)
+        n = SCREEN_MENU_ROWS;
+    if (x < MENU_X || x >= (int)canvas_width(c) - MENU_X || y < MENU_Y || y >= MENU_Y + MENU_ROW * (int)n)
+        return -1;
+    int row = 0;
+    for (y -= MENU_Y; y >= MENU_ROW; y -= MENU_ROW)
+        row++;
+    return row;
+}
+
+void screen_menu(const struct canvas *c, const struct menu_entry *entries, unsigned n, unsigned selected, unsigned ms,
+                 unsigned total)
+{
+    char cut[128], line[32];
+    int pw = (int)canvas_width(c) - 2 * MENU_X, tx = MENU_X + 32, tw = pw - 64;
+    if (n > SCREEN_MENU_ROWS)
+        n = SCREEN_MENU_ROWS;
+    canvas_fill(c, BACKGROUND);
+    canvas_text(c, &font_title, -1, 200, LABEL, "Choose a system");
+    canvas_text(c, &font_small, -1, 250, SECONDARY, "Tap one to start it");
+    canvas_round_rect(c, MENU_X, MENU_Y, pw, MENU_ROW * (int)n, 20, PANEL);
+    for (unsigned i = 0; i < n; i++) {
+        int y = MENU_Y + MENU_ROW * (int)i;
+        uint32_t detail = SECONDARY;
+        if (i == selected) {
+            canvas_round_rect(c, MENU_X, y, pw, MENU_ROW, 20, ACCENT);
+            detail = LABEL;
+        } else if (i && i != selected + 1) {
+            canvas_round_rect(c, tx, y, pw - 32, 1, 0, SEPARATOR);
+        }
+        canvas_text(c, &font_label, tx, y + 46, LABEL, fit(&font_label, entries[i].title, (unsigned)tw, cut, sizeof(cut)));
+        canvas_text(c, &font_small, tx, y + 82, detail, fit(&font_small, entries[i].detail, (unsigned)tw, cut, sizeof(cut)));
+    }
+    if (total && selected < n) {
+        int y = MENU_Y + MENU_ROW * (int)n + 70;
+        char named[160];
+        unsigned k = 0;
+        screen_autoboot_line(line, ms, total);
+        /* "TITLE in N s": the highlighted system's name for "Linux" */
+        for (const char *t = fit(&font_small, entries[selected].title, (unsigned)tw - 120, cut, sizeof(cut)); *t;)
+            named[k++] = *t++;
+        for (const char *t = line + 5; *t && k < sizeof(named) - 1;)
+            named[k++] = *t++;
+        named[k] = 0;
+        canvas_text(c, &font_small, -1, y, SECONDARY, named);
+        bar(c, y + 26, ms, total);
+    }
+    stop_hint(c, n > 3 ? 870 : 820);
 }

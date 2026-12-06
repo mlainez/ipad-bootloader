@@ -2,10 +2,10 @@
 @ iBEC's auto-boot hook (iOS 5.1.1 iBoot-1219.62.15 for k48ap). It takes the
 @ place of the bgcolor, setpicture and go commands (0x5ff00eb4-0x5ff00fab,
 @ USB commands this route never uses), and the boot-command table entry
-@ "upgrade", renamed "fsboot", points here (ios/bootchain/derive.py).
+@ "upgrade", renamed "fsboot", points here (devices/ipad1_1/bootchain/derive.py).
 @
-@ ios/hold/k48ap-hold.c staged the Linux payload at 0x40000000, which iBEC no
-@ longer clears (ios/bootchain/derive.py). Intact (the trampoline's first
+@ devices/ipad1_1/hold/k48ap-hold.c staged the Linux payload at 0x40000000, which iBEC no
+@ longer clears (devices/ipad1_1/bootchain/derive.py). Intact (the trampoline's first
 @ instruction in place): 8 MiB are copied to 0x40000000 and started through
 @ iBEC's jump routine, as "go" does, and the screen is left as it is.
 @ Overwritten: the bottom rows of iBoot's framebuffer turn red, and the
@@ -20,7 +20,7 @@
 	.thumb_func
 _start:
 	@ The watchdog returns to iOS in 170 s unless the kernel's driver takes it
-	@ over (boot/trampoline.S sets it again).
+	@ over (devices/ipad1_1/trampoline.S sets it again).
 	ldr	r3, =0xbf102020			@ WDT
 	ldr	r2, [r3]			@ the 24 MHz count
 	ldr	r1, =170 * 24000000
@@ -32,7 +32,7 @@ _start:
 	@ The payload's first instruction; overwritten: rows 1000 to 1023 red.
 	ldr	r4, =0x40000000			@ staged payload (iBEC no longer clears it)
 	ldr	r0, [r4]
-	ldr	r1, =0xf10c00c0			@ cpsid if, boot/trampoline.S
+	ldr	r1, =0xf10c00c0			@ cpsid if, devices/ipad1_1/trampoline.S
 	cmp	r0, r1
 	beq	6f
 	ldr	r2, =RED

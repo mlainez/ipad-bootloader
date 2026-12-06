@@ -1,0 +1,436 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * ipad-bootloader-helper, run as root by ipad-boot (the bootloader daemon):
+ *
+ *   ipad-bootloader-helper systems      the Linux systems on the flash: one line per
+ *                                       partition holding an ext2/3/4 file system,
+ *                                       "system N STATUS PARTITION LABEL DETAIL"
+ *                                       (tab-separated; STATUS ok, empty, bad or
+ *                                       unreadable; N is the partition's number)
+ *   ipad-bootloader-helper check [N]    the device, its flash, the boot files and
+ *                                       the payload of system N
+ *   ipad-bootloader-helper boot [N]     check, then start system N (detached)
+ *   ipad-bootloader-helper flash        the flash as iOS reports it, and whether it
+ *                                       is supported
+ *   ipad-bootloader-helper request [N]  the one-shot request system N left for the
+ *                                       bootloader: the first line of /boot/next in
+ *                                       its ext4 ("bootloader TOKEN" or "poweroff
+ *                                       TOKEN"); nothing when there is none. iOS
+ *                                       cannot write the ext4, so the bootloader
+ *                                       remembers the TOKEN.
+ *
+ * Without N: the partition named Linux when it holds a system to start, else the
+ * first partition that does.
+ *
+ * Linux writes the flash, so nothing goes on unless the flash is the supported one
+ * (devices/<device>/flash_profile.h): on any other the helper stops with status 77
+ * before anything reads the flash or Linux starts.
+ *
+ * Only these commands, only on the device and iOS build of device.h, and only with
+ * the boot files whose SHA-256 was compiled in (assets.h: Apple's patched loaders,
+ * the loader and its stub). boot runs the loader (LOADER_ARGS), which keeps running
+ * until Linux starts; its output goes to the log.
+ *
+ * The kernel a system boots is /boot/payload.bin in its ext4 (read by
+ * ios/launcher/ext4.c from the partition's raw device, found in the partition table
+ * iOS presents on /dev/rdisk0s1), so Linux updates its own kernel. It is the user's
+ * build, checked for its form (payload_ok), not against a digest. Without one, or
+ * with an ext4 whose journal needs recovery, check and boot fail with status 78 and
+ * Linux does not start.
+ *
+ * Every line it says also goes to iOS's system log (syslog, facility daemon).
+ */
+#include "device.h"
+#include "flash_check.h"
+#include "flash_profile.h"
+#include "gpt_plan.h"
+#include "ioreg_text.h"
+
+typedef __SIZE_TYPE__ size_t;
+extern int open(const char *, int, ...);
+extern long read(int, void *, unsigned long);
+extern int close(int);
+extern int strcmp(const char *, const char *);
+extern int memcmp(const void *, const void *, size_t);
+extern unsigned char *CC_SHA256(const void *, unsigned int, unsigned char *);
+extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
+extern int setgid(unsigned int);
+extern int setuid(unsigned int);
+extern int getuid(void);
+extern int fork(void);
+extern int setsid(void);
+extern int dup2(int, int);
+extern void (*signal(int, void (*)(int)))(int);
+extern void sync(void);
+extern int execve(const char *, char *const[], char *const[]);
+extern int snprintf(char *, size_t, const char *, ...);
+extern void _exit(int) __attribute__((noreturn));
+extern void *malloc(size_t);
+extern void free(void *);
+extern long write(int, const void *, unsigned long);
+extern long long lseek(int, long long, int);
+extern int waitpid(int, int *, int);
+extern unsigned int sleep(unsigned int);
+extern void openlog(const char *, int, int);
+extern void syslog(int, const char *, ...);
+
+#define LOG_PID 0x01
+#define LOG_DAEMON (3 << 3)
+#define LOG_NOTICE 5
+
+static unsigned long length(const char *s)
+{
+	unsigned long n = 0;
+	while (s[n])
+		n++;
+	return n;
+}
+
+/* a line to standard output (the log, or ipad-boot), unbuffered: a stdio buffer would go
+ * with the exec; and to the system log */
+static void say(const char *s)
+{
+	write(1, s, length(s));
+	write(1, "\n", 1);
+	syslog(LOG_NOTICE, "%s", s);
+}
+
+static int dev = -1;
+
+static int ext4_dev_read(unsigned long long off, void *buf, unsigned long len)
+{
+	unsigned long n = 0;
+	long r;
+	if (lseek(dev, (long long)off, 0) != (long long)off)
+		return -1;
+	while (n < len && (r = read(dev, (char *)buf + n, len - n)) > 0)
+		n += (unsigned long)r;
+	return n == len ? 0 : -1;
+}
+
+#include "ext4.c"
+
+struct asset {
+	const char *path;
+	size_t length;
+	unsigned char digest[32];
+};
+#include "assets.h"
+
+#define LOG "/var/log/ipad-bootloader-helper.log"
+#define DISK "/dev/rdisk0s1"
+#define EXT4_PAYLOAD "/var/run/ipad-bootloader-payload.bin"
+
+/* A payload: a 4 KiB trampoline, then a zImage (its magic at 0x24) */
+static int payload_ok(const unsigned char *p, unsigned long long len)
+{
+	return len >= 0x1030 && len <= PAYLOAD_MAX && e4_le32(p + 0x1024) == 0x016f2818;
+}
+
+static struct gpt_table table;
+
+/* the partition table iOS presents; the number of partitions, 0 when it does not read */
+static unsigned partitions(void)
+{
+	static unsigned char header[GPT_SECTOR], entries[GPT_SECTOR];
+	int fd = open(DISK, 0), ok;
+	ok = fd >= 0 && lseek(fd, GPT_PRIMARY_HEADER * GPT_SECTOR, 0) == (long long)(GPT_PRIMARY_HEADER * GPT_SECTOR) &&
+	     read(fd, header, GPT_SECTOR) == GPT_SECTOR && read(fd, entries, GPT_SECTOR) == GPT_SECTOR;
+	if (fd >= 0)
+		close(fd);
+	return ok ? gpt_names(header, entries, &table) : 0;
+}
+
+enum status { NOT_EXT, OK, EMPTY, BAD, UNREADABLE };
+static const char *const status_name[] = {"none", "ok", "empty", "bad", "unreadable"};
+
+/* What partition N (from 1) holds, with why when it is not a system to start; with STAGE,
+ * an OK payload is also copied to EXT4_PAYLOAD (BAD when that fails). */
+static enum status probe(unsigned n, int stage, struct ext4 *fs, const char **why)
+{
+	char path[32];
+	unsigned long long len = 0;
+	unsigned char *p = 0;
+	unsigned int ino;
+	enum status st;
+	snprintf(path, sizeof(path), DISK "s%u", n);
+	*why = 0;
+	fs->ext = 0;
+	fs->label[0] = 0;
+	dev = open(path, 0);
+	if (dev < 0) {
+		*why = "the partition does not open";
+		return NOT_EXT;
+	}
+	*why = ext4_open(fs);
+	if (*why) {
+		close(dev);
+		return fs->ext ? UNREADABLE : NOT_EXT;
+	}
+	ino = ext4_lookup(fs, "/boot/payload.bin");
+	p = ino ? ext4_file(fs, ino, 0x8000, PAYLOAD_MAX, &len) : 0;
+	close(dev);
+	if (!ino) {
+		*why = "no /boot/payload.bin";
+		st = EMPTY;
+	} else if (!p) {
+		*why = "/boot/payload.bin does not read, or is larger than the payload limit";
+		st = BAD;
+	} else if (!payload_ok(p, len)) {
+		*why = "/boot/payload.bin is not a payload (trampoline and zImage)";
+		st = BAD;
+	} else {
+		*why = "/boot/payload.bin";
+		st = OK;
+	}
+	if (st == OK && stage) {
+		int out = open(EXT4_PAYLOAD, 0x0001 | 0x0200 | 0x0400, 0600);	/* O_WRONLY|O_CREAT|O_TRUNC */
+		int ok = out >= 0 && write(out, p, (unsigned long)len) == (long)len;
+		if (out >= 0)
+			close(out);
+		if (!ok)
+			*why = "could not write " EXT4_PAYLOAD, st = BAD;
+	}
+	free(p);
+	return st;
+}
+
+/* "system N STATUS PARTITION LABEL DETAIL" for each partition with an ext file system;
+ * the number of systems that can start */
+static int systems(void)
+{
+	static struct ext4 fs;
+	char line[256];
+	const char *why;
+	int ok = 0;
+	unsigned count = partitions();
+	if (!count)
+		say("the partition table does not read");
+	for (unsigned i = 0; i < count; i++) {
+		enum status st = probe(i + 1, 0, &fs, &why);
+		if (st == NOT_EXT)
+			continue;
+		ok += st == OK;
+		snprintf(line, sizeof(line), "system\t%u\t%s\t%s\t%s\t%s", i + 1, status_name[st], table.entry[i].name,
+			 fs.label, why ? why : "");
+		write(1, line, length(line));
+		write(1, "\n", 1);
+		syslog(LOG_NOTICE, "%s", line);
+	}
+	return ok;
+}
+
+/* the system to use: ARG (a partition number), else the partition named Linux when it can
+ * start, else the first that can; 0 when there is none, said */
+static unsigned choose(const char *arg)
+{
+	static struct ext4 fs;
+	char line[256];
+	const char *why;
+	unsigned n = 0, count = partitions();
+	if (arg) {
+		for (const char *c = arg; *c; c++) {
+			if (*c < '0' || *c > '9' || n > 99) {
+				say("a system is named by its partition number");
+				return 0;
+			}
+			n = n * 10 + (unsigned)(*c - '0');
+		}
+		if (!n || n > count) {
+			say("there is no such partition");
+			return 0;
+		}
+		return n;
+	}
+	for (unsigned i = 0; i < count; i++)
+		if (!strcmp(table.entry[i].name, "Linux") && probe(i + 1, 0, &fs, &why) == OK)
+			return i + 1;
+	for (unsigned i = 0; i < count; i++)
+		if (probe(i + 1, 0, &fs, &why) == OK)
+			return i + 1;
+	say("no Linux system to start: no partition holds an ext4 with /boot/payload.bin");
+	for (unsigned i = 0; i < count; i++) {
+		enum status st = probe(i + 1, 0, &fs, &why);
+		if (st == NOT_EXT)
+			continue;
+		snprintf(line, sizeof(line), "%s (partition %u): %s", table.entry[i].name, i + 1, why);
+		say(line);
+	}
+	return 0;
+}
+
+/* system N's payload into EXT4_PAYLOAD: 0 when it is there and looks like a payload */
+static int stage_payload(unsigned n)
+{
+	static struct ext4 fs;
+	char line[256];
+	const char *why;
+	enum status st = probe(n, 1, &fs, &why);
+	snprintf(line, sizeof(line), "%s (partition %u%s%s): %s%s", table.entry[n - 1].name, n, fs.label[0] ? ", " : "",
+		 fs.label, st == OK ? "staged " : "no Linux system to start: ", why ? why : "no ext4");
+	say(line);
+	return st == OK ? 0 : -1;
+}
+
+/* the first line of /boot/next in system N's ext4, said; nothing when the partition, the
+ * ext4 or the file is missing */
+static void ext4_request(unsigned n)
+{
+	static struct ext4 fs;
+	unsigned long long len = 0;
+	unsigned char *p = 0;
+	unsigned int ino;
+	char path[32], line[128];
+	unsigned long k = 0;
+	snprintf(path, sizeof(path), DISK "s%u", n);
+	dev = open(path, 0);
+	if (dev < 0)
+		return;
+	if (!ext4_open(&fs)) {
+		ino = ext4_lookup(&fs, "/boot/next");
+		p = ino ? ext4_file(&fs, ino, 0x8000, 4096, &len) : 0;
+	}
+	close(dev);
+	while (p && k < len && k < sizeof(line) - 1 && p[k] != '\n' && p[k] != '\r') {
+		line[k] = (char)p[k];
+		k++;
+	}
+	line[k] = 0;
+	free(p);
+	if (k)
+		say(line);
+}
+
+static int verify(void)
+{
+	char model[32] = {0}, build[32] = {0};
+	size_t ml = sizeof(model), bl = sizeof(build);
+	if (sysctlbyname("hw.machine", model, &ml, 0, 0) ||
+	    sysctlbyname("kern.osversion", build, &bl, 0, 0))
+		return 1;
+	if (strcmp(model, DEVICE_NAME) || strcmp(build, DEVICE_BUILD))
+		return 2;
+	for (size_t i = 0; i < sizeof(assets) / sizeof(assets[0]); i++) {
+		const struct asset *a = &assets[i];
+		unsigned char digest[32], *p = malloc(a->length + 1);
+		size_t n = 0;
+		long r;
+		int fd = open(a->path, 0);
+		if (fd < 0 || !p) {
+			if (fd >= 0)
+				close(fd);
+			free(p);
+			return 3;
+		}
+		while (n <= a->length && (r = read(fd, p + n, a->length + 1 - n)) > 0)
+			n += (size_t)r;
+		close(fd);
+		CC_SHA256(p, (unsigned int)n, digest);
+		free(p);
+		if (n != a->length || memcmp(digest, a->digest, 32))
+			return 4;
+	}
+	return 0;
+}
+
+static char flash_text[FLASH_TEXT_MAX];
+
+/* 1 when iOS reports the supported flash; else 0, with the reason said */
+static int flash_supported(void)
+{
+	char why[256];
+	if (ioreg_text("IOFlashStorageDevice", flash_text, sizeof(flash_text))) {
+		say("iOS does not describe its flash (no IOFlashStorageDevice); nothing was done.");
+		return 0;
+	}
+	if (flash_check(flash_text, FLASH_PROFILE, why, sizeof(why))) {
+		say("This iPad's flash is not the supported one; nothing was done.");
+		say(why);
+		return 0;
+	}
+	return 1;
+}
+
+int main(int argc, char **argv)
+{
+	int err, child, log, input;
+	unsigned n;
+	const char *cmd = argc >= 2 ? argv[1] : "";
+	int takes_n = !strcmp(cmd, "check") || !strcmp(cmd, "boot") || !strcmp(cmd, "request");
+	if (!(argc == 2 && (takes_n || !strcmp(cmd, "flash") || !strcmp(cmd, "systems"))) && !(argc == 3 && takes_n))
+		return 64;
+	openlog("ipad-bootloader-helper", LOG_PID, LOG_DAEMON);
+	if (!strcmp(cmd, "flash")) {
+		int ok = flash_supported();
+		write(1, flash_text, length(flash_text));
+		if (ok)
+			say("Supported.");
+		return ok ? 0 : 77;
+	}
+	if (setgid(0) || setuid(0) || getuid() != 0)
+		return 65;
+	err = verify();
+	if (err) {
+		say("The boot files or the device identity failed verification.");
+		return 70 + err;
+	}
+	if (!flash_supported())
+		return 77;
+	if (!strcmp(cmd, "systems"))
+		return systems() ? 0 : 78;
+	n = choose(argc == 3 ? argv[2] : 0);
+	if (!strcmp(cmd, "request")) {
+		if (n)
+			ext4_request(n);
+		return 0;
+	}
+	/* the payload, read into EXT4_PAYLOAD before anything detaches: without one, Linux does
+	 * not start and the caller hears it */
+	if (!n || stage_payload(n))
+		return 78;
+	if (!strcmp(cmd, "check")) {
+		say("Boot files, device and Linux payload verified.");
+		return 0;
+	}
+	child = fork();
+	if (child < 0)
+		return 66;
+	if (child > 0)
+		return 0;
+	if (setsid() < 0)
+		_exit(67);
+	signal(1, (void (*)(int))1);			/* SIGHUP: ignore */
+	signal(13, (void (*)(int))1);			/* SIGPIPE: ignore */
+	log = open(LOG, 0x0001 | 0x0008 | 0x0200, 0600);	/* O_WRONLY|O_APPEND|O_CREAT */
+	input = open("/dev/null", 0);
+	if (log < 0 || input < 0)
+		_exit(68);
+	dup2(input, 0);
+	dup2(log, 1);
+	dup2(log, 2);
+	if (input > 2)
+		close(input);
+	if (log > 2)
+		close(log);
+	sync();
+	{
+		char *args[] = LOADER_ARGS(EXT4_PAYLOAD);
+		char *env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", 0};
+		/* the loader keeps running until Linux starts; it returns only when it could not
+		 * prepare (a busy iOS just after its boot finds no free 64 KiB block): then again,
+		 * a few times */
+		for (int try = 1; try <= 5; try++) {
+			int st = 0, pid = fork();
+			if (pid == 0) {
+				execve(args[0], args, env);
+				_exit(127);
+			}
+			if (pid < 0 || waitpid(pid, &st, 0) != pid)
+				break;
+			say(try < 5 ? LOADER_NAME " returned: again in 20 s" : LOADER_NAME " returned: giving up");
+			if (try < 5)
+				sleep(20);
+		}
+	}
+	_exit(69);
+}

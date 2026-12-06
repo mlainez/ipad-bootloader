@@ -65,6 +65,26 @@ class Session:
                                                                     p.stderr.decode(errors="replace").strip()))
         return p
 
+    def stream(self, command, path, progress=None):
+        """COMMAND in the iPad's shell with the file PATH on its standard input, sent in pieces;
+        PROGRESS(sent, total) after each. The completed process."""
+        total = os.path.getsize(path)
+        p = subprocess.Popen(self._ssh() + [command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=self.env)
+        sent = 0
+        try:
+            with open(path, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    p.stdin.write(block)
+                    sent += len(block)
+                    if progress:
+                        progress(sent, total)
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        out, err = p.communicate()
+        return subprocess.CompletedProcess(p.args, p.returncode, out, err)
+
     def text(self, command, **kw):
         return self.run(command, **kw).stdout.decode(errors="replace")
 

@@ -10,7 +10,7 @@ against that list:
 
   ibss.bin  Apple's iBSS, decrypted with the published key of this build,
             its signature checks turned off, and its DFU loop replaced by
-            ibss-chain.S: it starts the iBEC that ios/hold/stub.S put at
+            ibss-chain.S: it starts the iBEC that devices/ipad1_1/hold/stub.S put at
             0x41000000
   ibec.bin  Apple's iBEC, decrypted, its signature checks turned off and
             "go" pointed at 0x40000000; its auto-boot command runs
@@ -18,7 +18,7 @@ against that list:
             is gone so that the staged payload survives
 
 HOOKS is the directory with ibss-chain.bin and ibec-autoboot.bin, the two
-hooks assembled by scripts/build-ios-programs (ios/prebuilt).
+hooks assembled by scripts/build-ios (prebuilt/ipad1_1).
 
 Decryption uses the openssl program.
 """

@@ -5,18 +5,23 @@
 | Path on the iPad | From | Role |
 |---|---|---|
 | `/usr/libexec/ipad-boot`, `/usr/bin/ipad-boot` (link) | `common/ipad-boot.c`, `common/bootlogic.c` | daemon, console and CLI |
-| `/Library/LaunchDaemons/local.ipad-bootloader.plist` | `ipad1/` | `ipad-boot daemon` once at boot (RunAtLoad, not KeepAlive) |
-| `/Library/LaunchDaemons/local.ipad-bootloader.console.plist` | `ipad1/` | `ipad-boot console`, KeepAlive, throttled to 10 s |
-| `/etc/ipad-bootloader.conf` | `ipad1/ipad-bootloader.conf` | configuration (conffile) |
-| `/usr/share/ipad-bootloader/disable.list` | `ipad1/disable.list` | launchd jobs that bootloader mode disables |
+| `/Library/LaunchDaemons/local.ipad-bootloader.plist` | `devices/ipad1_1/` | `ipad-boot daemon` once at boot (RunAtLoad, not KeepAlive) |
+| `/Library/LaunchDaemons/local.ipad-bootloader.console.plist` | `devices/ipad1_1/` | `ipad-boot console`, KeepAlive, throttled to 10 s |
+| `/etc/ipad-bootloader.conf` | `devices/ipad1_1/ipad-bootloader.conf` | configuration (conffile) |
+| `/usr/share/ipad-bootloader/disable.list` | `devices/ipad1_1/disable.list` |
+| `/usr/libexec/ipad-bootloader-helper` | `ios/launcher/` | finds the ext4 systems, checks and stages a payload, runs the loader |
+| `/usr/local/ipad-bootloader/` | `devices/ipad1_1/`, Apple's files | the loader (`k48ap-hold`), the stub, iBSS and iBEC |
+| `/var/db/ipad-bootloader/system` | written | the partition number of the system started last | launchd jobs that bootloader mode disables |
 | `/var/db/ipad-bootloader/state` | written | failure count, last automatic start, used request token |
 | `/var/run/ipad-boot.status` | written | current mode and reason |
 | `/var/run/ipad-boot.stop` | `ipad-boot stop` | stops the autoboot countdown: bootloader mode |
 | `/var/log/ipad-bootloader.log` | written | timestamped lines (UTC), appended |
 
-`common/` holds what does not depend on the iPad model; `ipad1/device.h`
-names the console device, the disable list's path and the helpers to look
-for, so that an iPad 2 part adds `ipad2/` beside it.
+`common/` and `ios/` hold what does not depend on the iPad model;
+`devices/<device>/device.h` names the console device, the disable list, the
+helpers to look for, the loader and its arguments, and `device.conf` what the
+computer side needs (model, build, package, files). A new model adds a
+directory beside `devices/ipad1_1` (devices/README.md).
 
 ## Configuration
 
@@ -34,7 +39,9 @@ parse are ignored and the key keeps its default.
 
 The file is shipped with an empty `helper=`; `ipad-boot enable` (run by the
 first installation) sets the first present of
-`/usr/libexec/nerves-ipad1-helper` and `/usr/libexec/k48ap-buildroot-helper`.
+`/usr/libexec/ipad-bootloader-helper` (the package's own), then the older
+launchers' `/usr/libexec/nerves-ipad1-helper` and
+`/usr/libexec/k48ap-buildroot-helper`.
 Since the shipped file does not change between versions, dpkg keeps the
 edited one on upgrades without asking.
 
@@ -74,6 +81,74 @@ The sources are `ipad_boot_next=bootloader` in the Nerves firmware
 environment (nerves_system_ipad1_1's helper, which clears it) and
 `/boot/next` (`bootloader <random token>`) on the Buildroot ext4
 (buildroot-apple's iPad 1 helper, through its ext4 reader).
+
+## Systems and the menu
+
+`ipad-bootloader-helper systems` reads every partition after Data
+(`/dev/rdisk0s1sN`, N ≥ 3) and prints one line per partition:
+`system N STATUS PARTITION LABEL DETAIL`, tab-separated. STATUS is `ok` (an
+ext4 with a `/boot/payload.bin` that passes the checks), `empty` (an ext4
+without one), `bad` (a payload that fails them) or `unreadable` (not ext4, or
+a journal that needs recovery). `check N` and `boot N` act on partition N;
+without N they take `Linux` when it is bootable, else the first bootable one.
+The helper exits 78 when nothing is bootable.
+
+`ipad-boot` reads that list before the countdown. With no bootable system it
+shows **Nothing to boot**, the lines' details, and stays up. With one it counts
+down to it. With several it shows a menu of at most four rows (label, then
+partition name and size): a tap on a row starts that system, and the countdown
+starts the one in `/var/db/ipad-bootloader/system`, else the first.
+
+Touch comes from the same HID event system as the Home button: digitizer
+events (type 11) carry one child per finger, with X and Y (fields 0xB0000 and
+0xB0001) normalised to the portrait screen, 0,0 at the top left. A tap counts
+when the finger lifts inside a row.
+
+Every log line also goes to syslog (`openlog("ipad-bootloader")`), which iOS
+keeps in ASL. The kernel's message buffer cannot be written from userspace.
+
+## The partition tool
+
+`ipad-partition` (`ios/partition/`) changes the LwVM GPT on `/dev/rdisk0s1`:
+4096-byte sectors, partitions in whole 16 MiB chunks, at most 12 entries,
+in any order on disk but never overlapping.
+
+- `status` prints the table, each partition's contents (`fs=N ext LABEL`,
+  `hfs`, `empty`, `unknown`), the free ranges, Data's filesystem and the sizes
+  an `add` can take.
+- `add NAME MIB` takes a free range when one is large enough, else the end of
+  Data, shrinking its HFS volume first (`fsctl HFSIOC_RESIZE_VOLUME`, out of its
+  free space, keeping `RESERVE_MIB` free).
+- `remove NAME` removes an entry; the later ones move up one place (and so one
+  number). When the partition follows Data, Data's entry takes its range,
+  unless `--keep-free`.
+- `grow-data` grows Data's HFS volume to its entry, after such a removal.
+
+Without `--yes` a command plans and prints `plan_*` lines; nothing is written.
+Every plan (`gpt_plan.c`) goes through `gpt_plan_check()`, which knows only the
+kind of change: the new table must read valid; the headers may differ only in
+the entry count and CRCs; System must be identical; Data must keep its first
+sector and may move its last only as the change allows; every other entry must
+be byte-identical, apart from the shift a removal makes; the new entry must be
+whole chunks where the plan says. `ios/partition/test` runs both on synthetic
+tables, and feeds the check tampered plans, which it must refuse.
+
+A write takes an exclusive lock (`/var/run/ipad-partition.lock`), re-reads the
+four table sectors and compares them with what was planned from, then writes
+the backup entries, the backup header, the primary header and the primary
+entries, each read back. iOS keeps using the table it started with until a
+restart, so after the first sector is written
+`/var/db/ipad-partition.pending` records the boot time, and further changes
+are refused (exit 17) until the iPad has restarted. Exit statuses: 12 a
+request that is not possible; 13 and 15 the table not written (an `add` from
+Data may already have shrunk Data's filesystem, which `grow-data` gives back);
+14 a write that stopped part-way (the table saved on the computer restores
+it); 17 another run holds the lock, or a change waits for a restart.
+
+The computer side (`host/ipadkit/parts.py`, `./partition`, the installer's
+step 4) saves the table sectors and the first 64 KiB of `/dev/rdisk0` before
+each write, refuses to remove a partition that is mounted or open, asks for
+the partition's name to be typed, restarts the iPad and checks the result.
 
 ## Decision order
 
@@ -185,6 +260,6 @@ instruction and no division helper is linked: decimal output uses
 an object needs a division helper. Log lines are written whole with
 `write()`.
 
-`prebuilt/SOURCES` is the digest of the sources (`scripts/sources-digest`);
+`prebuilt/<device>/SOURCES` is the digest of the sources (`scripts/sources-digest`);
 `scripts/test` fails when it is stale, and with the toolchain configured,
 rebuilds `ipad-boot` and requires the same bytes and a warning-free build.
