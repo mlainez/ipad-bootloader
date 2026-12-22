@@ -65,7 +65,7 @@ stub IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit _IOServic
 stub CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation _CFStringCreateWithCString \
     _CFRelease _CFRunLoopRunInMode _kCFRunLoopDefaultMode _CFDictionaryGetCount _CFDictionaryGetKeysAndValues \
     _CFArrayGetCount _CFArrayGetValueAtIndex _CFGetTypeID _CFStringGetTypeID _CFNumberGetTypeID _CFBooleanGetTypeID \
-    _CFDataGetTypeID _CFArrayGetTypeID _CFDictionaryGetTypeID _CFStringGetCString _CFNumberGetValue \
+    _CFNumberCreate _CFDataGetTypeID _CFArrayGetTypeID _CFDictionaryGetTypeID _CFStringGetCString _CFNumberGetValue \
     _CFBooleanGetValue _CFDataGetLength _CFDataGetBytePtr _CFDateCreate _CFAbsoluteTimeGetCurrent
 stub IOMobileFramebuffer /System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer \
     _IOMobileFramebufferGetMainDisplay _IOMobileFramebufferGetLayerDefaultSurface
