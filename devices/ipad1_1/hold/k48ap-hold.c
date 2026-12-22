@@ -64,6 +64,7 @@ kern_return_t IOServiceClose(mach_port_t);
 kern_return_t IOObjectRelease(mach_port_t);
 kern_return_t IOConnectCallStructMethod(mach_port_t, u32, const void *, unsigned long, void *, unsigned long *);
 void sync(void);
+int gettimeofday(void *, void *);
 int kill(int, int);
 u32 arc4random(void);
 unsigned int sleep(unsigned int);
@@ -100,6 +101,26 @@ static void fail(const char *what, int kr)
 	printf("error: %s (%d)\n", what, kr);
 	fflush(0);
 	exit(1);
+}
+
+/* Milliseconds on the clock, without a division (usec / 1000 as usec * 1049 >> 20). */
+static unsigned long long now_ms(void)
+{
+	struct {
+		long sec;
+		int usec;
+	} tv = {0, 0};
+	gettimeofday(&tv, 0);
+	return (unsigned long long)tv.sec * 1000u + (((u32)tv.usec * 1049u) >> 20);
+}
+
+/* A stage of the start is over: its name and the milliseconds since this
+ * program started, for scripts/boot-profile. */
+static unsigned long long started;
+
+static void mark(const char *stage)
+{
+	printf("+%u ms: %s\n", (u32)(now_ms() - started), stage);
 }
 
 static void copy(void *dst, const void *src, u32 n)
@@ -367,6 +388,7 @@ static int sleep_system(void)
 	for (u32 i = 0; i < sizeof(after); i++)
 		n += !IOPMSchedulePowerEvent(CFDateCreate(0, now + after[i]), id, type);
 	printf("%d wake timers scheduled\n", n);
+	mark("asking iOS to sleep");
 	fflush(0);
 	syslogd_pause(1);
 	sync();
@@ -443,10 +465,12 @@ static int boot(const char *stub_path, const char *ibec_path, const char *payloa
 	if (vm_allocate(mach_task_self_, (u32 *)&table, table_len, 1))
 		fail("vm_allocate table", 0);
 
+	mark("boot images read");
 	setup();
 	tramp = find_tramp(orig);
 	if (!tramp)
 		fail("larm_init_tramp not found", 0);
+	mark("wake entry found");
 	printf("larm_init_tramp at 0x%08x: %08x %08x\n", tramp, orig[0], orig[1]);
 	/* iOS's free memory is fragmented after a while: a larger pool holds a
 	 * contiguous 64 KiB block more often */
@@ -468,6 +492,7 @@ static int boot(const char *stub_path, const char *ibec_path, const char *payloa
 	}
 	if (block == ~0u)
 		fail("no free 64 KiB block in the pool", 0);
+	mark("memory pool mapped");
 	for (u32 k = 0; k < RUN_PAGES; k++)
 		keep[owner[(block - PHYS_BASE) / PAGE + k] - 1u] = 1;
 
@@ -514,7 +539,7 @@ static int boot(const char *stub_path, const char *ibec_path, const char *payloa
 	kread(tramp, orig, 8);
 	if (orig[0] != hook[0] || orig[1] != hook[1])
 		fail("wake hook did not stick", 0);
-	printf("wake hook installed\n");
+	mark("wake hook installed");
 	/* iOS refuses to sleep (kIOReturnNotPermitted) until its boot is
 	 * declared complete; a refused sleep is retried, then the hook comes
 	 * out again and this returns an error, so that nothing staged here can
@@ -650,6 +675,7 @@ static int regions(int argc, char **argv)
 int main(int argc, char **argv)
 {
 	signal(SIGHUP, SIG_IGN);
+	started = now_ms();
 	if (argc > 4 && argv[1][0] == 'b')
 		return boot(argv[2], argv[3], argv[4], argc > 5 ? argv[5] : 0);
 	if (argc > 1 && argv[1][0] == 's') {

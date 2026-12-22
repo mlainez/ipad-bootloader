@@ -60,6 +60,7 @@ extern int socket(int, int, int), bind(int, const void *, unsigned), listen(int,
 extern int accept(int, void *, unsigned *), setsockopt(int, int, int, const void *, unsigned);
 extern int poll(void *, unsigned, int);
 extern int gettimeofday(void *, void *);
+extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 extern void openlog(const char *, int, int), syslog(int, const char *, ...);
 
 /* IOMobileFramebuffer, IOSurface (private frameworks), IOKit's HID event system and
@@ -209,6 +210,33 @@ static int write_file(const char *path, const char *data, size_t n)
         unlink(temporary);
     sync();
     return ok ? 0 : -1;
+}
+
+/* milliseconds on the clock, without a division */
+static unsigned long long now_ms(void)
+{
+    struct {
+        long sec;
+        int usec;
+    } tv = {0, 0};
+    gettimeofday(&tv, 0);
+    /* usec / 1000 as usec * 1049 >> 20: at most one millisecond off below a second */
+    return (unsigned long long)tv.sec * 1000u + (((unsigned)tv.usec * 1049u) >> 20);
+}
+
+/* A stage of the boot is over: logged with the milliseconds since iOS's kernel started, for
+ * scripts/boot-profile. */
+static void mark(const char *stage)
+{
+    struct {
+        long sec;
+        int usec;
+    } boot = {0, 0};
+    size_t n = sizeof(boot);
+    if (sysctlbyname("kern.boottime", &boot, &n, 0, 0) || !boot.sec)
+        return;
+    note("boot +%u ms: %s",
+         (unsigned)(now_ms() - (unsigned long long)boot.sec * 1000u - (((unsigned)boot.usec * 1049u) >> 20)), stage);
 }
 
 static void load_config(struct config *c)
@@ -585,18 +613,6 @@ static int hold_answer(int fd, int ms, const char *line)
     return 1;
 }
 
-/* milliseconds on the clock, without a division */
-static unsigned long long now_ms(void)
-{
-    struct {
-        long sec;
-        int usec;
-    } tv = {0, 0};
-    gettimeofday(&tv, 0);
-    /* usec / 1000 as usec * 1049 >> 20: at most one millisecond off below a second */
-    return (unsigned long long)tv.sec * 1000u + (((unsigned)tv.usec * 1049u) >> 20);
-}
-
 /* Bootloader mode, shown and kept: the daemon stays, so that ipad-hold gets an answer.
  * LABEL: why, briefly, for the screen. */
 static int stay(int hold, const char *reason, const char *label)
@@ -627,6 +643,7 @@ static int daemon_run(void)
         set_status("disabled", "enabled is not yes in " CONF);
         return 0;
     }
+    mark("daemon started");
     /* A stop file left from before this boot does not count. */
     unlink(STOP);
     load_state(&s);
@@ -667,6 +684,7 @@ static int daemon_run(void)
         }
     }
     save_state(&s);
+    mark("requests read");
     mode = decide(&c, &s, request, &reason);
     if (mode != MODE_POWEROFF) {
         screen_open();
@@ -724,6 +742,7 @@ static int daemon_run(void)
     set_status("window", "escape window open: the Home button, ipad-hold or ipad-boot stop keeps iOS up");
     note("daemon: escape window of %u s; the Home button, ipad-hold or ipad-boot stop keeps iOS up%s", c.window,
          menu_count > 1 ? "; a tap on the menu starts that system" : "");
+    mark("countdown starts");
     tapped = 0;
     unsigned long long start = now_ms();
     for (unsigned total = c.window * 1000;;) {
@@ -766,6 +785,7 @@ static int daemon_run(void)
     if (hold >= 0)
         close(hold);
     show(SHOW_STARTING, 0, 0, 0);
+    mark("countdown over");
 
     state_started(&s, (long long)time(0));
     if (save_state(&s)) {
@@ -781,6 +801,7 @@ static int daemon_run(void)
         set_status("bootloader", "the helper did not start Linux");
         return 1;
     }
+    mark("helper returned");
     set_status("linux", "the helper started Linux");
     return 0;
 }

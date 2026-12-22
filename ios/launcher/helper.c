@@ -418,10 +418,12 @@ int main(int argc, char **argv)
 	{
 		char *args[] = LOADER_ARGS(EXT4_PAYLOAD);
 		char *env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", 0};
+		char line[64];
 		/* the loader keeps running until Linux starts; it returns only when it could not
 		 * prepare (a busy iOS just after its boot finds no free 64 KiB block): then again,
-		 * a few times */
-		for (int try = 1; try <= 5; try++) {
+		 * soon at first */
+		static const unsigned char pause[] = {2, 3, 5, 10, 20, 20, 20};
+		for (unsigned try = 0; try <= sizeof(pause); try++) {
 			int st = 0, pid = fork();
 			if (pid == 0) {
 				execve(args[0], args, env);
@@ -429,9 +431,13 @@ int main(int argc, char **argv)
 			}
 			if (pid < 0 || waitpid(pid, &st, 0) != pid)
 				break;
-			say(try < 5 ? LOADER_NAME " returned: again in 20 s" : LOADER_NAME " returned: giving up");
-			if (try < 5)
-				sleep(20);
+			if (try == sizeof(pause)) {
+				say(LOADER_NAME " returned: giving up");
+				break;
+			}
+			snprintf(line, sizeof(line), LOADER_NAME " returned: again in %u s", (unsigned)pause[try]);
+			say(line);
+			sleep(pause[try]);
 		}
 	}
 	_exit(69);
