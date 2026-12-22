@@ -170,7 +170,11 @@ the partition's name to be typed, restarts the iPad and checks the result.
    button and a connection from `ipad-hold` each mean bootloader mode.
 5. Record `last_start`, run `<helper> boot`, log its exit status.
 
-In bootloader mode iOS stays up, headless, with SSH and the serial console;
+In bootloader mode iOS stays up, headless, with SSH and the serial console,
+and the screen at a quarter of its brightness (the HID event system's
+`DisplayBrightness`). At full brightness the iPad 1 draws more than a
+computer's USB port gives and its battery drains (-372 mA measured); dimmed,
+it charges (+75 mA);
 the screen says why ("Autoboot stopped") and how to reach it, and the daemon
 keeps answering `ipad-hold`.
 

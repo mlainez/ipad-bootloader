@@ -60,7 +60,7 @@ stub IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit _IOServic
     _IOServiceGetMatchingService _IORegistryEntrySetCFProperty _IOObjectRelease _IOHIDEventSystemCreate \
     _IORegistryEntryCreateCFProperties _IOPMSchedulePowerEvent _IOPMFindPowerManagement _IOPMSleepSystem \
     _IOServiceOpen _IOServiceClose _IOConnectCallStructMethod \
-    _IOHIDEventSystemOpen _IOHIDEventGetType _IOHIDEventGetIntegerValue _IOHIDEventGetFloatValue \
+    _IOHIDEventSystemOpen _IOHIDEventSystemSetProperty _IOHIDEventGetType _IOHIDEventGetIntegerValue _IOHIDEventGetFloatValue \
     _IOHIDEventGetChildren
 stub CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation _CFStringCreateWithCString \
     _CFRelease _CFRunLoopRunInMode _kCFRunLoopDefaultMode _CFDictionaryGetCount _CFDictionaryGetKeysAndValues \

@@ -75,6 +75,8 @@ extern unsigned IOSurfaceGetPixelFormat(void *s);
 extern void *IOHIDEventSystemCreate(void *allocator);
 extern unsigned char IOHIDEventSystemOpen(void *sys, void (*cb)(void *, void *, void *, void *), void *target,
                                           void *refcon, void *unused);
+extern unsigned char IOHIDEventSystemSetProperty(void *sys, const void *key, const void *value);
+extern const void *CFNumberCreate(const void *allocator, long type, const void *value);
 extern unsigned IOHIDEventGetType(void *event);
 extern long IOHIDEventGetIntegerValue(void *event, unsigned field);
 extern float IOHIDEventGetFloatValue(void *event, unsigned field);
@@ -568,11 +570,31 @@ static void on_hid(void *target, void *refcon, void *service, void *event)
         home_pressed = 1;
 }
 
+static void *hid;
+
 static void hid_open(void)
 {
-    void *sys = IOHIDEventSystemCreate(0);
-    if (!sys || !IOHIDEventSystemOpen(sys, on_hid, 0, 0, 0))
-        note("daemon: no HID event system: the Home button and the touch screen are not read");
+    hid = IOHIDEventSystemCreate(0);
+    if (!hid || !IOHIDEventSystemOpen(hid, on_hid, 0, 0, 0)) {
+        hid = 0;
+        note("daemon: no HID event system: the Home button and the touch screen are not read, the screen is not dimmed");
+    }
+}
+
+/* The backlight, 0 to 1. At full brightness the iPad draws more than a computer's USB port
+ * gives and the battery drains; at DIM it charges. */
+#define DIM 0.25f
+
+static void screen_dim(float level)
+{
+    const void *key = CFStringCreateWithCString(0, "DisplayBrightness", 0x08000100U);
+    const void *value = CFNumberCreate(0, 12 /* kCFNumberFloatType */, &level);
+    if (hid && key && value && !IOHIDEventSystemSetProperty(hid, key, value))
+        note("daemon: the screen could not be dimmed");
+    if (key)
+        CFRelease(key);
+    if (value)
+        CFRelease(value);
 }
 
 /* the listener on 127.0.0.1:HOLD_PORT, or -1 */
@@ -620,6 +642,7 @@ static int stay(int hold, const char *reason, const char *label)
     char line[160];
     if (label)
         show(SHOW_BOOTLOADER, 0, 0, label);
+    screen_dim(DIM);
     if (hold < 0)
         return 0;
     snprintf(line, sizeof(line), "ipad-bootloader: staying in iOS (%s)\n", reason);
