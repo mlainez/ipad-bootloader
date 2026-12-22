@@ -56,41 +56,33 @@ contract above. The sequence:
 
 1. Build a kernel (`zImage`) and the device tree (`k48ap.dtb` for the iPad 1) for the
    device, and the root file system.
-2. Make the payload:
+2. Make the image: an ext4 file system with the root file system and the payload in it.
 
    ```sh
-   scripts/make-payload zImage k48ap.dtb payload.bin                 # no initramfs
-   scripts/make-payload zImage k48ap.dtb initramfs.cpio.gz payload.bin
-   scripts/make-payload --device ipad1_1 ...                         # another device's trampoline
+   scripts/make-image --label MySystem IMAGES system.ext4
    ```
 
-   It checks the zImage magic, the device tree's placeholders when an initramfs is given,
-   and the size limit.
-3. Make the ext4 image with the root file system and the payload in it, a whole number of
-   4 KiB blocks, no larger than the partition (the installer's step 4 shows its size):
+   IMAGES holds `zImage`, one `.dtb` and `rootfs.tar` (or `rootfs.cpio`), as Buildroot's
+   `output/images` does; `--rootfs`, `--zimage` and `--dtb` name them one by one, `--initramfs`
+   adds one, `--size MIB` sets the size (no larger than the partition). It needs `mke2fs` and
+   `fakeroot`, and not root: the files keep the owners and device nodes the build gave them.
 
-   ```sh
-   mkdir -p rootfs/boot && cp payload.bin rootfs/boot/payload.bin
-   mke2fs -t ext4 -b 4096 -L MySystem -d rootfs system.ext4 900M
-   ```
+`scripts/make-payload zImage k48ap.dtb [initramfs.cpio.gz] payload.bin` makes only the payload,
+for a system that updates its own `/boot/payload.bin`. It checks the zImage magic, the device
+tree's placeholders when an initramfs is given, and the size limit.
 
 ### Example: Buildroot (buildroot-apple, `ipad1_defconfig`)
 
 buildroot-apple builds the iPad 1's kernel with a RAM root built in, the device tree and
-`rootfs.cpio`; its post-image step already writes `output/images/payload.bin` in the format
-above (trampoline, zImage, dtb). To make an image for ipad-bootloader from its output:
+`rootfs.cpio` into `output/images`. To make an image for ipad-bootloader from them:
 
 ```sh
 cd buildroot-apple && make ipad1_defconfig && make
-img=output/images
-/path/to/ipad-bootloader/scripts/make-payload $img/zImage $img/k48ap.dtb $img/payload.bin
-mkdir -p rootfs && (cd rootfs && cpio -idm < ../$img/rootfs.cpio)
-mkdir -p rootfs/boot && cp $img/payload.bin rootfs/boot/payload.bin
-mke2fs -t ext4 -b 4096 -L Buildroot -d rootfs buildroot.ext4 512M
+/path/to/ipad-bootloader/scripts/make-image --label Buildroot output/images buildroot.ext4
 ```
 
-Run `make-payload` so the payload carries ipad-bootloader's trampoline, which leaves the
-screen as iBEC left it (no blue fill) and knows the IRD1 header.
+The payload carries ipad-bootloader's trampoline, which leaves the screen as iBEC left it (no
+blue fill) and knows the IRD1 header.
 
 ### The NAND drivers
 

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# A Linux system for ipad-bootloader (docs/IMAGES.md) from a build's output: an ext4 image with
+# the root file system and /boot/payload.bin in it, for ./install --image and ./flash.
+#
+#   scripts/make-image [options] IMAGES OUT.ext4
+#
+# IMAGES is a directory holding zImage, one .dtb and rootfs.tar or rootfs.cpio (Buildroot's
+# output/images); each can be named instead:
+#   --rootfs FILE|DIR   --zimage FILE   --dtb FILE   --initramfs FILE (none unless given)
+#   --label NAME        the name in the boot menu (default Linux)
+#   --size MIB          the image's size (default: the contents, a quarter more and 32 MiB)
+#   --device DEVICE     a directory of devices/ (default ipad1_1)
+#
+# Needs mke2fs (e2fsprogs) and fakeroot: the files keep their owners and device nodes without
+# root.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+die() { echo "make-image: $*" >&2; exit 1; }
+usage() { sed -n '3,17s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+
+if [ "${1:-}" = --inside-fakeroot ]; then
+    # rootfs, payload, label, MiB (0: from the contents), the work directory
+    shift
+    rootfs=$1 payload=$2 label=$3 mib=$4 work=$5
+    mkdir "$work/root"
+    case $rootfs in
+    *.cpio) (cd "$work/root" && cpio -idm --quiet --no-absolute-filenames) < "$rootfs" ;;
+    *) if [ -d "$rootfs" ]; then cp -a "$rootfs/." "$work/root/"; chown -R 0:0 "$work/root"
+       else tar -xpf "$rootfs" -C "$work/root" --numeric-owner; fi ;;
+    esac
+    install -d -m 755 "$work/root/boot"
+    install -m 644 "$payload" "$work/root/boot/payload.bin"
+    if [ "$mib" = 0 ]; then
+        used=$(du -sm --apparent-size "$work/root" | cut -f1)
+        mib=$((used + used / 4 + 32))
+    fi
+    truncate -s "${mib}M" "$work/image"
+    mke2fs -q -t ext4 -b 4096 -L "$label" -d "$work/root" "$work/image"
+    exit
+fi
+
+rootfs='' zimage='' dtb='' initramfs='' label=Linux size=0 device=ipad1_1
+while [ $# -gt 0 ]; do
+    case $1 in
+    --rootfs | --zimage | --dtb | --initramfs | --label | --size | --device)
+        [ $# -ge 2 ] || usage
+        declare "${1#--}=$2"; shift 2 ;;
+    -*) usage ;;
+    *) break ;;
+    esac
+done
+case $# in
+2) images=$1 out=$2; [ -d "$images" ] || die "$images is not a directory" ;;
+1) images='' out=$1 ;;
+*) usage ;;
+esac
+case $size in *[!0-9]*) die "--size is a number of MiB" ;; esac
+[ "${#label}" -le 16 ] || die "the label is longer than ext4's 16 characters"
+for tool in mke2fs fakeroot; do
+    command -v "$tool" > /dev/null || die "$tool is missing (packages e2fsprogs and fakeroot)"
+done
+
+if [ -n "$images" ]; then
+    : "${zimage:=$images/zImage}"
+    if [ -z "$dtb" ]; then
+        found=("$images"/*.dtb)
+        [ "${#found[@]}" = 1 ] && [ -f "${found[0]}" ] || die "$images does not hold exactly one .dtb: name it with --dtb"
+        dtb=${found[0]}
+    fi
+    if [ -z "$rootfs" ]; then
+        for f in "$images/rootfs.tar" "$images/rootfs.cpio"; do
+            [ -z "$rootfs" ] && [ -f "$f" ] && rootfs=$f
+        done
+        [ -n "$rootfs" ] || die "$images holds no rootfs.tar or rootfs.cpio: name the root file system with --rootfs"
+    fi
+fi
+[ -n "$rootfs" ] && [ -n "$zimage" ] && [ -n "$dtb" ] || usage
+for f in "$zimage" "$dtb" ${initramfs:+"$initramfs"}; do [ -f "$f" ] || die "there is no $f"; done
+[ -e "$rootfs" ] || die "there is no $rootfs"
+
+work=$(mktemp -d "$(dirname "$out")/.make-image.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+python3 -I "$here/make-payload" --device "$device" "$zimage" "$dtb" ${initramfs:+"$initramfs"} "$work/payload.bin" > /dev/null
+fakeroot -- "$0" --inside-fakeroot "$rootfs" "$work/payload.bin" "$label" "$size" "$work"
+mv "$work/image" "$out"
+echo "$out: $(($(stat -c%s "$out") >> 20)) MiB, \"$label\". Write it with: ./install --image $out (or ./flash $out)"

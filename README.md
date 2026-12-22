@@ -32,7 +32,8 @@ and write Linux systems into it over USB. It does not hold Linux: any system tha
 - A supported iPad, jailbroken, with OpenSSH installed from Cydia. Wi-Fi is not needed.
 - A computer running Linux or macOS with Python 3, OpenSSH and usbmuxd (macOS has it; on
   Linux, the `usbmuxd` package), and the iPad's USB cable.
-- A Linux system for the iPad: an ext4 image with `/boot/payload.bin` (docs/IMAGES.md).
+- A Linux system for the iPad: an ext4 image with `/boot/payload.bin`, which
+  `scripts/make-image` makes from a build's output (docs/IMAGES.md).
 
 ## Install
 
@@ -166,6 +167,7 @@ LDID=/path/to/ldid
 scripts/build-ios ipad1_1          # rebuild prebuilt/ipad1_1 from the sources
 scripts/build APPLE_DIR ipad1_1    # the .deb, with Apple's files from APPLE_DIR
 scripts/test                       # every check, for every device
+scripts/make-image IMAGES system.ext4   # a Linux system from a build's output/images
 scripts/make-payload ZIMAGE DTB [INITRAMFS] payload.bin
 scripts/screenshots               # docs/screens/*.png from the screen code
 ```

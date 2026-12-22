@@ -476,7 +476,9 @@ def write_system(ctx, image=None, ask=True, name="Linux"):
         if have:
             ui.ok("the %s partition holds a Linux system the launcher can start" % name)
             return
-        ui.stop("no Linux system yet: build one (docs/IMAGES.md), then ./install --image FILE")
+        ui.stop("no Linux system yet. Make one from a build's output (docs/IMAGES.md), then come back:\n"
+                "  scripts/make-image BUILD/output/images system.ext4\n"
+                "  ./install --image system.ext4")
     why = _image_check(image, mib, name)
     if why:
         ui.stop("%s cannot go into the %s partition: %s" % (image, name, why))

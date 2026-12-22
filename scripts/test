@@ -21,6 +21,33 @@ cc "${san[@]}" ios/partition/test/test_gpt_plan.c ios/partition/gpt_plan.c -o "$
 python3 -I scripts/make-payload 2>/dev/null && exit 1
 echo "make-payload: refuses to run without its arguments"
 
+# make-image, on a stand-in for a build's output: the owners, modes and device nodes of the root
+# file system survive, and the launcher's ext4 reader finds the payload.
+if command -v fakeroot mke2fs debugfs > /dev/null; then
+    mkdir -p "$out/images" "$out/rootfs/bin" "$out/rootfs/dev"
+    python3 -I - "$out/images" <<'PY'
+import struct, sys
+z = bytearray(8192); struct.pack_into("<I", z, 0x24, 0x016F2818)
+open(sys.argv[1] + "/zImage", "wb").write(z)
+open(sys.argv[1] + "/board.dtb", "wb").write(struct.pack(">II", 0xD00DFEED, 8))
+PY
+    echo program > "$out/rootfs/bin/su"
+    fakeroot -- sh -c 'chown -R 0:0 "$1" && chmod 4755 "$1/bin/su" && mknod "$1/dev/console" c 5 1 &&
+        tar -C "$1" -cf "$2/rootfs.tar" .' sh "$out/rootfs" "$out/images"
+    scripts/make-image --label Test "$out/images" "$out/system.ext4" > /dev/null
+    stat_of() { debugfs -R "stat $1" "$out/system.ext4" 2>/dev/null; }
+    stat_of /bin/su | grep -q 'Mode:  04755' && stat_of /bin/su | grep -qE 'User: +0 +Group: +0' &&
+        stat_of /dev/console | grep -q 'character special' ||
+        { echo "make-image: owners, modes or device nodes were lost" >&2; exit 1; }
+    cc -O2 -Wall -Wextra -Werror -o "$out/ext4-cat" ios/launcher/test/ext4-cat.c
+    "$out/ext4-cat" "$out/system.ext4" /boot/payload.bin > "$out/payload.back"
+    [ "$(stat -c%s "$out/payload.back")" = $((4096 + 8192 + 8)) ] && [ "$("$out/ext4-cat" "$out/system.ext4" --label)" = Test ] ||
+        { echo "make-image: the launcher's reader does not find the payload" >&2; exit 1; }
+    echo "make-image: keeps owners, modes and device nodes; the launcher's reader finds the payload"
+else
+    echo "make-image: skipped (needs fakeroot, mke2fs and debugfs)"
+fi
+
 [ ! -f local.conf ] || . ./local.conf
 for conf in devices/*/device.conf; do
     d=$(dirname "$conf")
