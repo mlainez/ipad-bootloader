@@ -117,7 +117,7 @@ static unsigned long long now_ms(void)
 }
 
 /* A stage of the start is over: its name and the milliseconds since this
- * program started, for scripts/boot-profile. */
+ * program started, for reading in the log. */
 static unsigned long long started;
 
 static void mark(const char *stage)

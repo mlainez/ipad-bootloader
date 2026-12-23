@@ -227,7 +227,7 @@ static unsigned long long now_ms(void)
 }
 
 /* A stage of the boot is over: logged with the milliseconds since iOS's kernel started, for
- * scripts/boot-profile. */
+ * reading in the log. */
 static void mark(const char *stage)
 {
     struct {
