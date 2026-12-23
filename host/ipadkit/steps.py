@@ -7,6 +7,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -358,6 +359,12 @@ def linux_partition(ctx):
     if t.pending:
         restart(ctx, "for iOS to see the partition table written before")
         return linux_partition(ctx)
+    others = [p for p in t.partitions if p.n > 2]
+    if others and not ctx.args.image:
+        ui.ok("already on the flash, next to iOS:")
+        ui.info("\n".join("%s, %d MiB, %s" % (p.name, p.mib, p.device) for p in others))
+        if ui.ask("Use what is there, without adding a Linux partition?", True):
+            return
     if _one(t.out, "error"):
         ui.stop("the partition table cannot be changed: %s" % _one(t.out, "error"))
     lo, hi, chunk = int(t.one("min_mib")), int(t.one("max_mib")), int(t.one("chunk_mib"))
@@ -409,7 +416,7 @@ def launcher(ctx):
     others = _sh(ctx, "dpkg-query -W -f '${Package} ' %s 2>/dev/null" % " ".join(ctx.dev.other_launchers),
                  check=False) if ctx.dev.other_launchers else ""
     if others:
-        ui.warn("another Linux launcher is installed (%s); ipad-bootloader brings its own, and uses it first" %
+        ui.ok("another Linux launcher is installed (%s): ipad-bootloader starts its system through it" %
                 others.strip())
     if same:
         ui.ok("the ipad-bootloader package %s is installed" % installed)
@@ -429,7 +436,7 @@ def launcher(ctx):
     r = ctx.s.run("/usr/libexec/ipad-bootloader-helper check", check=False)
     out = r.stdout.decode(errors="replace").strip()
     if r.returncode == 78:
-        ui.ok("the launcher's files and the device check out; there is no Linux system yet (step 6)")
+        ui.ok("the launcher's files and the device check out; step 6 looks for the Linux system")
     elif r.returncode == 0:
         ui.ok("the launcher's files, the device and the Linux system check out")
     else:
@@ -522,8 +529,25 @@ def write_system(ctx, image=None, ask=True, name="Linux"):
     ctx.state.set("system_sha256", digest)
 
 
+def startable(text):
+    """[(partition number, title)] of the systems "ipad-boot systems" says can start"""
+    return [(int(m.group(1)), m.group(2).strip())
+            for m in re.finditer(r"^(\d+)  can start  (.{16})", text, re.M)]
+
+
 def linux_system(ctx):
-    write_system(ctx)
+    if ctx.args.image or parts.status(ctx, parts.tool(ctx)).named("Linux"):
+        ctx.state.set("system", None)
+        return write_system(ctx)
+    text = _sh(ctx, "ipad-boot systems", check=False)
+    found = startable(text)
+    if not found:
+        ui.stop("no partition holds a system that can start:\n%s\n"
+                "Install one (README.md), or run ./install --image system.ext4" % text)
+    for n, title in found:
+        ui.ok("%s, in partition %d, can start" % (title, n))
+    ctx.state.set("system", found[0][0])
+    ctx.state.set("system_sha256", "partition %d: %s" % found[0])
 
 
 # ---- step 7: trial boot -------------------------------------------------------------------
@@ -545,7 +569,8 @@ def trial_boot(ctx):
             "or hold Home and the Sleep button for 10 seconds; it returns to iOS as before.")
     if not ui.ask("Start Linux now?", True):
         ui.stop("not started; run ./install again when ready")
-    r = ctx.s.run("/usr/libexec/ipad-bootloader-helper boot", check=False)
+    n = ctx.state.get("system")
+    r = ctx.s.run("ipad-boot boot %d" % n if n else "/usr/libexec/ipad-bootloader-helper boot", check=False)
     if r.returncode:
         ui.stop("the launcher did not start Linux (status %d): %s" % (r.returncode,
                                                                     r.stdout.decode(errors="replace").strip()))

@@ -29,17 +29,29 @@ and write Linux systems into it over USB. It does not hold Linux: any system tha
 
 ## What you need
 
-- A supported iPad, jailbroken, with OpenSSH installed from Cydia. Wi-Fi is not needed.
-- A computer running Linux or macOS with Python 3, OpenSSH and usbmuxd (macOS has it; on
-  Linux, the `usbmuxd` package), and the iPad's USB cable.
-- A Linux system for the iPad: an ext4 image with `/boot/payload.bin`, which
-  `scripts/make-image` makes from a build's output (docs/IMAGES.md).
+- A supported iPad on the iOS version in the table, jailbroken (Absinthe 2 for iOS 5.1.1), with
+  **OpenSSH** and **OpenSSL** installed from Cydia. Wi-Fi is not needed for ipad-bootloader.
+- A computer running Linux or macOS with Python 3, `ssh`, `openssl`, `git` and usbmuxd (macOS
+  has it; on Linux, the `usbmuxd` package), 1 GB of free disk space, and the iPad's USB cable.
+  Optional: `fastboot` (the android-tools or fastboot package).
+- About 1 GiB free in iOS's storage, plus 1 GiB that iOS keeps.
+- A Linux system for the iPad, one of:
+  - **Nerves**: [nerves_system_ipad1_1](https://github.com/Spin42/nerves_system_ipad1_1), see
+    [Install with Nerves](#install-with-nerves);
+  - **any other**: an ext4 image with `/boot/payload.bin`, which `scripts/make-image` makes from
+    a build's output (docs/IMAGES.md).
 
 ## Install
 
+Connect the iPad with its cable, unlock it, leave it on its home screen, then:
+
 ```sh
-./install                          # or: ./install --ipsw FILE --image system.ext4
+git clone https://github.com/mlainez/ipad-bootloader
+cd ipad-bootloader
+./install --image system.ext4      # a system of your own; with Nerves, see below
 ```
+
+`--ipsw FILE` uses Apple's restore image (760 MB) if you have it; otherwise step 3 downloads it.
 
 The installer talks to the iPad over the cable (usbmux) and goes step by step. Every step
 checks first and reports what it found. Anything that changes the iPad is described and asked
@@ -60,15 +72,34 @@ done.
    computer and the iPad, never in this repository.
 4. **The Linux partition:** taken from the end of iOS's Data partition, out of its free
    space, without touching its files. Planned and checked on the iPad, then written, then the
-   iPad restarts and the result is checked (see [Partitions](#partitions)).
+   iPad restarts and the result is checked (see [Partitions](#partitions)). When the flash
+   already holds other partitions, such as Nerves', it offers to use those instead.
 5. **The launcher:** the `ipad-bootloader` package, built here (`scripts/build`) with Apple's
    files from step 3, installed with dpkg. It changes nothing at boot yet.
 6. **The Linux system:** `--image FILE` written into the Linux partition, read back, and
-   checked by the launcher (it must find a payload it can start).
+   checked by the launcher (it must find a payload it can start). Without `--image`, a system
+   that is already there and can start is used as it is.
 7. **Trial boot:** Linux starts once from the normal iOS; you confirm it came up, then
    restart into iOS.
 8. **Bootloader mode:** iOS starts headless from the next restart, and Linux starts by
    itself.
+
+The iPad's root password is `alpine` after a jailbreak; ssh asks for it once, before step 1 can
+install a key.
+
+### Install with Nerves
+
+Nerves brings its own partition and launcher; ipad-bootloader then starts it at power-on.
+
+1. **Install Nerves** from normal iOS, as the
+   [nerves_system_ipad1_1 README](https://github.com/Spin42/nerves_system_ipad1_1#getting-started)
+   says: `mix firmware`, `mix ipad1.prepare`, `mix ipad1.install`. It makes the 1 GiB `Nerves`
+   partition. This part reaches iOS over Wi-Fi.
+2. **Check that it starts:** tap the Nerves icon, wait for Nerves, then restart into iOS.
+3. **Install ipad-bootloader:** `./install`, without `--image`. In step 4 answer yes to "Use what is
+   there"; step 6 then reports `Nerves, in partition 3, can start`.
+
+From then on the iPad starts Nerves by itself, and `mix upload` restarts into the new firmware.
 
 ## At boot
 
@@ -135,9 +166,11 @@ fastboot oem shell                      # end fastboot mode: SSH is on again
 fastboot oem help                       # systems, partitions, status, reset, poweroff
 ```
 
-Partition names are taken in any case. `devices` and `getvar` only look: they work during the countdown and do not stop it. A command that
-reads, writes or starts something does, and puts the iPad in fastboot mode, which shows what
-fastboot does. Linux is no fastboot device: restart it into the bootloader first.
+Partition names are taken in any case. `devices` and `getvar` only look: they work during the
+countdown and do not stop it. A command that reads, writes or starts something does, and puts the
+iPad in fastboot mode, which shows what fastboot does. `continue` starts what the countdown would:
+the system started last, or else the first. Linux is no fastboot device: restart it into the
+bootloader first.
 
 In fastboot mode SSH is off, over USB and Wi-Fi, until the next restart. `fastboot oem shell` or
 `scripts/ipad-hold` ends it: the iPad shows **Stopped** and `scripts/ipad-ssh` works again. The
@@ -154,8 +187,29 @@ its device tree and the initramfs take at most 8 MiB together. What the kernel i
 flash is up to it: test with a system that runs from its initramfs.
 
 Each command runs an `ipad-boot` command (`ram`, `dump`, `flash`, `erase`, `partitions`, `reboot`,
-`boot`), which work over `scripts/ipad-ssh` too. On Linux, `fastboot` needs access to the USB
-device: the udev rules of the android-tools package may not list Apple's (05ac).
+`boot`), which work over `scripts/ipad-ssh` too.
+
+On Linux, `fastboot devices` shows `no permissions` when your user may not open the iPad. Add a
+udev rule, then reconnect the cable:
+
+```sh
+echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="129a", TAG+="uaccess"' |
+    sudo tee /etc/udev/rules.d/70-ipad-fastboot.rules
+sudo udevadm control --reload
+```
+
+## When something goes wrong
+
+- **`./install` stops:** it says why and changes nothing further. Fix that and run it again.
+- **"no iPad on USB":** usbmuxd must be running, and the iPad must be in iOS.
+- **Linux does not start or hangs:** hold Home and Sleep for 10 seconds, then press Home during the
+  countdown. `scripts/ipad-log` shows what happened. After three failed starts iOS stays up.
+- **The Apple logo stays for more than two minutes:** hold Home and Sleep for 10 seconds; the next
+  start is normal.
+- **SSH is refused:** the iPad is in fastboot mode; run `fastboot oem shell`.
+- **Back to a normal iPad:** `scripts/ipad-ssh ipad-boot disable`, then restart. Removing the
+  package does the same: `scripts/ipad-ssh dpkg -r local.ipad-bootloader.ipad1`. `./partition
+  remove NAME` gives a Linux partition's space back to iOS.
 
 ## Partitions
 
@@ -238,8 +292,8 @@ Adding a device: [devices/README.md](devices/README.md).
 ## Safety
 
 - The jailbreak's untether, sshd, Wi-Fi, configd, lockdownd, powerd, notifyd, syslogd,
-  keybagd and mDNSResponder are never disabled, and ptpd only gives its USB interface to fastboot; `scripts/test` and `ipad-boot` refuse
-  them in the disable list.
+  keybagd and mDNSResponder are never disabled; `scripts/test` and `ipad-boot` refuse them in the
+  disable list. ptpd (photo import) only gives its USB interface to fastboot.
 - Services are disabled through launchd's overrides database (`launchctl unload -w`), never
   by moving Apple's plists.
 - The package and every tool refuse any device and iOS build but the supported ones, and any

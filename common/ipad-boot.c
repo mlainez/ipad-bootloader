@@ -268,6 +268,15 @@ static void load_config(struct config *c)
     config_parse(c, text, n < 0 ? 0 : (size_t)n);
 }
 
+/* until "ipad-boot enable" stores one in CONF: the first helper there is */
+static void find_helper(struct config *c)
+{
+    static const char *const helpers[] = HELPERS;
+    for (size_t i = 0; !c->helper[0] && i < sizeof(helpers) / sizeof(helpers[0]); i++)
+        if (exists(helpers[i]))
+            snprintf(c->helper, sizeof(c->helper), "%s", helpers[i]);
+}
+
 static void load_state(struct state *s)
 {
     long n = read_text(STATE, text, sizeof(text));
@@ -1150,6 +1159,7 @@ static int boot(void)
     unsigned n = 0;
     int code, count;
     load_config(&c);
+    find_helper(&c);
     if (!c.helper[0]) {
         out("no helper in " CONF "\n");
         return 1;
@@ -1551,6 +1561,7 @@ static int list(void)
     char line[300];
     int count;
     load_config(&c);
+    find_helper(&c);
     if (!c.helper[0]) {
         out("no helper in " CONF "\n");
         return 1;
@@ -1606,11 +1617,21 @@ static int launchctl(const char *verb, const char *path)
     return code ? 1 : 0;
 }
 
+/* launchd has no job LABEL: iOS does not load every plist on every model (a Wi-Fi iPad skips
+ * CommCenter's), and launchctl then fails to unload it */
+static int not_loaded(const char *label)
+{
+    char output[64];
+    char *args[] = {LAUNCHCTL, "list", (char *)label, 0};
+    return run(args, output, sizeof(output)) != 0;
+}
+
 /* launchctl verb -w on each listed job whose plist exists, in list order,
  * or in reverse order when backwards. The number of failures. */
 static int each_listed(const char *verb, int backwards)
 {
     static char labels[LIST_MAX][TOKEN_MAX + 1];
+    static const char *failed[LIST_MAX];
     char path[256];
     size_t at = 0, count = 0;
     long n = read_text(DISABLE_LIST, text, sizeof(text));
@@ -1628,12 +1649,19 @@ static int each_listed(const char *verb, int backwards)
             ++count;
     }
     for (size_t k = 0; k < count; k++) {
-        snprintf(path, sizeof(path), SYSTEM_DAEMONS "%s.plist", labels[backwards ? count - 1 - k : k]);
-        if (exists(path))
-            errors += launchctl(verb, path);
-        else
+        const char *label = labels[backwards ? count - 1 - k : k];
+        snprintf(path, sizeof(path), SYSTEM_DAEMONS "%s.plist", label);
+        if (!exists(path))
             note("%s: no %s; skipped", verb, path);
+        else if (launchctl(verb, path))
+            failed[errors++] = label;
     }
+    /* once all are done: two plists may share a label, of which a model loads one */
+    for (int k = errors; !backwards && k-- > 0;)
+        if (not_loaded(failed[k])) {
+            say("%s: not loaded on this iPad, so nothing to turn off", failed[k]);
+            errors--;
+        }
     return errors;
 }
 

@@ -9,7 +9,7 @@ import uuid
 import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from ipadkit import device, flash, gpt, parts  # noqa: E402
+from ipadkit import device, flash, gpt, parts, steps  # noqa: E402
 
 S = gpt.SECTOR
 
@@ -50,6 +50,15 @@ class Gpt(unittest.TestCase):
             gpt.parse(bytes(raw))
         with self.assertRaises(gpt.GptError):
             gpt.parse(b"\0" * (6 * S))
+
+
+class Systems(unittest.TestCase):
+    def test_startable(self):
+        text = ("3  can start  Nerves           Partition 3 (Nerves), its own launcher\n"
+                "4  cannot     Debian           Debian (partition 4): no /boot/payload.bin\n"
+                "5  can start  My system        Partition 5 (Linux)\nlast started: 3\n")
+        self.assertEqual(steps.startable(text), [(3, "Nerves"), (5, "My system")])
+        self.assertEqual(steps.startable("no partition holds an ext4 file system\n"), [])
 
 
 class Flash(unittest.TestCase):
