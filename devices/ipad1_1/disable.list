@@ -18,3 +18,19 @@ com.apple.apsd
 # iapd owns /dev/tty.iap, the dock UART that the rescue console uses.
 com.apple.iapd
 com.apple.aggregated
+# These compete with the bootloader for the one CPU core at boot: without
+# them the countdown starts about 3 s sooner. Without installd, apps cannot
+# be installed from a computer in bootloader mode; dpkg does not use it.
+com.apple.itunesstored
+com.apple.itunescloudd
+com.apple.softwareupdateservicesd
+com.apple.mobile.softwareupdated
+com.apple.atc
+com.apple.atc.atwakeup
+com.apple.MobileInternetSharing
+com.apple.mobile.installd
+com.apple.OTACrashCopier
+com.apple.DumpPanic
+com.apple.daily
+com.apple.mediastream.mstreamd
+com.apple.backupd

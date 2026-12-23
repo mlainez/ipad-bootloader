@@ -191,7 +191,10 @@ console job with `-w`. Apple's plists are never moved or edited.
 
 The list, measured on the iPad 1 as safe to stop: SpringBoard, BTServer,
 CommCenter and CommCenterClassic, mediaserverd, mediaremoted, locationd,
-imagent, apsd, iapd and aggregated. What stays: launchd, the Absinthe
+imagent, apsd, iapd and aggregated, and thirteen jobs that only take processor
+time from the bootloader at boot (iTunes Store and iCloud, media sync, app
+installs, software updates, Internet sharing, backup, crash reports, the daily
+job). What stays: launchd, the Absinthe
 untether, wifid, wifiFirmwareLoader, configd, notifyd, syslogd, powerd,
 mDNSResponder, fseventsd, fairplayd, UserEventAgent, lockdownd, keybagd and
 sshd. `label_protected()` refuses those names in the list at run time, and
