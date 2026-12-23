@@ -6,11 +6,12 @@ import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import uuid
 import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from ipadkit import device, flash, gpt, parts, session, steps  # noqa: E402
+from ipadkit import device, flash, gpt, parts, session, steps, usbmux  # noqa: E402
 
 S = gpt.SECTOR
 
@@ -120,6 +121,39 @@ class Parts(unittest.TestCase):
     def test_pending(self):
         self.assertTrue(self.table(self.STATUS.replace("pending=no", "pending=yes")).pending)
 
+
+
+class Unlisted(unittest.TestCase):
+    """an iPad usbmuxd serves but does not list"""
+
+    def found(self, listed, on_usb, answering):
+        with unittest.mock.patch.object(usbmux, "_apple_on_usb", lambda: on_usb), \
+             unittest.mock.patch.object(usbmux, "_answers", lambda n: n in answering):
+            return usbmux._unlisted(listed)
+
+    def test_one_hidden(self):
+        self.assertEqual(self.found([], {"a": 4762}, {3}), [{"id": 3, "udid": "a", "product_id": 4762}])
+        listed = [{"id": 1, "udid": "b", "product_id": 4762}]
+        self.assertEqual(self.found(listed, {"a": 4762, "b": 4762}, {1, 2}),
+                         [{"id": 2, "udid": "a", "product_id": 4762}])
+
+    def test_never_guesses(self):
+        self.assertEqual(self.found([], {"a": 4762, "b": 4762}, {1, 2}), [])
+        self.assertEqual(self.found([], {"a": 4762}, {1, 2}), [])
+        self.assertEqual(self.found([], {"a": 4762}, set()), [])
+        self.assertEqual(self.found([], {}, {1}), [])
+
+    def test_sysfs(self):
+        with tempfile.TemporaryDirectory() as top:
+            for name, vendor, product, serial in (("1-1", "05ac", "129a", "a"), ("1-2", "05ac", "024f", "k"),
+                                                  ("1-3", "0525", "a4aa", "g"), ("1-4", "05ac", "129a", None)):
+                os.mkdir(os.path.join(top, name))
+                for key, value in (("idVendor", vendor), ("idProduct", product), ("serial", serial)):
+                    if value is not None:
+                        with open(os.path.join(top, name, key), "w") as f:
+                            f.write(value + "\n")
+            with unittest.mock.patch.object(usbmux, "SYSFS", top):
+                self.assertEqual(usbmux._apple_on_usb(), {"a": 0x129A})
 
 
 class Stream(unittest.TestCase):

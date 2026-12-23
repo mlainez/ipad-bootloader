@@ -6,6 +6,7 @@ then an XML plist. "ListDevices" lists what is attached; "Connect" turns the soc
 TCP connection to a port of a device (the port in network byte order). iOS needs no pairing
 for this.
 """
+import glob
 import os
 import plistlib
 import socket
@@ -14,6 +15,9 @@ import struct
 SOCKET = os.environ.get("USBMUXD_SOCKET_ADDRESS", "/var/run/usbmuxd")
 # Inside a toolbox or distrobox container, the host's usbmuxd is under /run/host.
 SOCKETS = [SOCKET] if "USBMUXD_SOCKET_ADDRESS" in os.environ else [SOCKET, "/run/host/run/usbmuxd"]
+SYSFS = "/sys/bus/usb/devices"
+LOCKDOWN_PORT = 62078
+MAX_ID = 64     # usbmuxd numbers devices from 1, and starts again when the last one leaves
 _BASE = {"ClientVersionString": "ipad-bootloader", "ProgName": "ipad-bootloader"}
 
 
@@ -66,6 +70,47 @@ def available():
         return False
 
 
+def _apple_on_usb():
+    """The {serial: product ID} of Apple's mobile devices on USB, from Linux's sysfs."""
+    found = {}
+    for path in glob.glob(SYSFS + "/*/idVendor"):
+        here = os.path.dirname(path)
+        try:
+            with open(path) as v, open(here + "/idProduct") as p, open(here + "/serial") as s:
+                vendor, product, serial = v.read().strip(), int(p.read(), 16), s.read().strip()
+        except (OSError, ValueError):
+            continue
+        if vendor == "05ac" and 0x1290 <= product <= 0x12AF and serial:
+            found[serial] = product
+    return found
+
+
+def _answers(device_id):
+    """True when usbmuxd reaches lockdownd, which every iOS device runs, on DEVICE_ID."""
+    s = _open()
+    try:
+        return _message(s, {"MessageType": "Connect", "DeviceID": device_id,
+                            "PortNumber": socket.htons(LOCKDOWN_PORT)}).get("Number") == 0
+    finally:
+        s.close()
+
+
+def _unlisted(listed):
+    """The device usbmuxd serves without listing it. It hides a paired device whose TLS session
+    fails, which is every paired iOS 5 device where OpenSSL refuses its old TLS. An unpaired
+    client cannot ask a device for its UDID, so this answers only when one device is missing
+    from the list and one unlisted number answers."""
+    known = {d["udid"] for d in listed}
+    missing = [(u, p) for u, p in _apple_on_usb().items() if u not in known]
+    if len(missing) != 1:
+        return []
+    ids = {d["id"] for d in listed}
+    found = [n for n in range(1, MAX_ID + 1) if n not in ids and _answers(n)]
+    if len(found) != 1:
+        return []
+    return [{"id": found[0], "udid": missing[0][0], "product_id": missing[0][1]}]
+
+
 def devices():
     """The devices attached over USB: [{'id': n, 'udid': ..., 'product_id': ...}]."""
     s = _open()
@@ -78,7 +123,7 @@ def devices():
         p = d.get("Properties", {})
         if p.get("ConnectionType") == "USB":
             out.append({"id": d["DeviceID"], "udid": p.get("SerialNumber", ""), "product_id": p.get("ProductID")})
-    return out
+    return out + _unlisted(out)
 
 
 def connect(port, udid=None):
