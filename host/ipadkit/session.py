@@ -79,10 +79,9 @@ class Session:
                     sent += len(block)
                     if progress:
                         progress(sent, total)
-            p.stdin.close()
         except BrokenPipeError:
             pass
-        out, err = p.communicate()
+        out, err = p.communicate()          # closes stdin
         return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
     def text(self, command, **kw):

@@ -4,12 +4,13 @@ against the profile, and the device descriptions."""
 import os
 import struct
 import sys
+import tempfile
 import unittest
 import uuid
 import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from ipadkit import device, flash, gpt, parts, steps  # noqa: E402
+from ipadkit import device, flash, gpt, parts, session, steps  # noqa: E402
 
 S = gpt.SECTOR
 
@@ -118,6 +119,31 @@ class Parts(unittest.TestCase):
 
     def test_pending(self):
         self.assertTrue(self.table(self.STATUS.replace("pending=no", "pending=yes")).pending)
+
+
+
+class Stream(unittest.TestCase):
+    """a file sent to a command, with a local shell in the place of ssh"""
+
+    def stream(self, command, size):
+        s = session.Session("0" * 40, os.devnull)
+        s._ssh = lambda: ["sh", "-c"]
+        seen = []
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(b"x" * size)
+            f.flush()
+            r = s.stream(command, f.name, lambda sent, total: seen.append((sent, total)))
+        os.rmdir(s._dir)
+        return r, seen
+
+    def test_all_of_it_arrives(self):
+        r, seen = self.stream("wc -c", 3 << 20)
+        self.assertEqual((r.returncode, int(r.stdout)), (0, 3 << 20))
+        self.assertEqual(seen[-1], (3 << 20, 3 << 20))
+
+    def test_command_that_stops_reading(self):
+        r, _ = self.stream("echo full; exit 1", 3 << 20)
+        self.assertEqual((r.returncode, r.stdout), (1, b"full\n"))
 
 
 if __name__ == "__main__":
