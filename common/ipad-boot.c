@@ -10,11 +10,17 @@
  *   status   configuration, state, mode and the end of the log
  *   systems  the Linux systems the helper finds on the flash
  *   stop     keep iOS up: ends the daemon's escape window in bootloader mode
- *   boot [N] reset the failure count and start Linux now (system N: its partition)
+ *   shell    the same, and ends fastboot mode: SSH is on again
+ *   boot [SYSTEM]        reset the failure count and start Linux now (SYSTEM: its partition's
+ *                        number or name, or its title in the menu; none: the countdown's choice)
  *   ram FILE start the payload FILE from RAM, once; no partition is read or changed
  *   partitions           every partition: number, name, bytes
  *   dump PARTITION [OFFSET BYTES]   its contents to standard output
- *   reboot [bootloader|poweroff]    restart, staying in iOS once, or power off
+ *   reboot [bootloader|poweroff]    restart, once into fastboot mode, or power off
+ *   flash PARTITION      the image on standard input, raw or sparse, into a Linux partition
+ *   erase PARTITION      zeros over a Linux partition
+ *   fastboot run by launchd, kept alive (local.ipad-bootloader.fastboot): a fastboot device on
+ *            the USB cable; each of its commands runs the command here of the same purpose
  *   reset    reset the failure count and forget the used request token
  *   enable   headless iOS and automatic start from the next restart
  *   disable  the normal home screen from the next restart
@@ -28,7 +34,10 @@
  * has no divide instruction and no helper is linked. */
 #include "bootlogic.h"
 #include "device.h"
+#include "fastboot.h"
+#include "ioreg_text.h"
 #include "screen.h"
+#include "usb_function.h"
 
 typedef long time_t;
 struct tm {
@@ -65,6 +74,8 @@ extern int accept(int, void *, unsigned *), setsockopt(int, int, int, const void
 extern int poll(void *, unsigned, int);
 extern int gettimeofday(void *, void *);
 extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
+extern void *malloc(size_t), *dlopen(const char *, int), *dlsym(void *, const char *);
+extern void (*signal(int, void (*)(int)))(int);
 extern void openlog(const char *, int, int), syslog(int, const char *, ...);
 
 /* IOMobileFramebuffer, IOSurface (private frameworks), IOKit's HID event system and
@@ -113,8 +124,13 @@ extern const void *kCFRunLoopDefaultMode;
 #define LAST_SYSTEM STATE_DIR "/system"
 #define NEXT STATE_DIR "/next" /* a one-shot request made in iOS, a line as the helpers' */
 #define STOP "/var/run/ipad-boot.stop"
+#define NO_SSH "/var/run/ipad-boot.nossh" /* sshd's wrapper refuses connections while it is there */
 #define STATUS "/var/run/ipad-boot.status"
 #define LAUNCHCTL "/bin/launchctl"
+#define FASTBOOT_PLIST "/Library/LaunchDaemons/local.ipad-bootloader.fastboot.plist"
+#define FASTBOOT_STATUS "/var/run/ipad-boot.fastboot" /* what fastboot does now; empty: it waits */
+#define FASTBOOT_TRIES "/var/run/ipad-boot.fastboot.tries"
+#define VERSION_FILE "/usr/share/ipad-bootloader/VERSION"
 #define CONSOLE_PLIST "/Library/LaunchDaemons/local.ipad-bootloader.console.plist"
 #define LIST_MAX 64
 #define TAIL_LINES 10
@@ -335,6 +351,7 @@ extern unsigned IOServiceGetMatchingService(unsigned, void *);
 extern int IORegistryEntrySetCFProperty(unsigned, const void *, const void *);
 extern int IOObjectRelease(unsigned);
 extern const void *CFStringCreateWithCString(const void *, const char *, unsigned);
+extern unsigned char CFStringGetCString(const void *, char *, long, unsigned);
 extern void CFRelease(const void *);
 
 /* The power manager refuses to sleep (kIOReturnNotPermitted) until the
@@ -486,6 +503,38 @@ static int list_systems(const char *helper)
     return count;
 }
 
+/* the partitions as RAM_HELPER lists them, into LIST; their number */
+static unsigned list_partitions(struct fastboot_partition *list)
+{
+    static char lines[2048];
+    char *args[] = {RAM_HELPER, "partitions", 0};
+    unsigned n = 0;
+    if (run(args, lines, sizeof(lines)))
+        return 0;
+    for (const char *p = lines; *p && n < FASTBOOT_PARTITIONS;) {
+        struct fastboot_partition *q = &list[n];
+        char word[24];
+        field(&p, word, sizeof(word));
+        if (!strcmp(word, "partition")) {
+            field(&p, word, sizeof(word)); /* its number */
+            field(&p, q->name, sizeof(q->name));
+            field(&p, word, sizeof(word));
+            q->bytes = 0;
+            for (const char *c = word; *c >= '0' && *c <= '9'; c++)
+                q->bytes = q->bytes * 10 + (unsigned)(*c - '0');
+            field(&p, q->type, sizeof(q->type));
+            field(&p, word, sizeof(word));
+            q->writable = !strcmp(word, "linux");
+            n++;
+        }
+        while (*p && *p != '\n')
+            p++;
+        if (*p)
+            p++;
+    }
+    return n;
+}
+
 /* ---- the boot prompt: the display, the Home button, ipad-hold ---------------------- */
 
 static void *surface;
@@ -510,10 +559,13 @@ static int screen_open(void)
     return 0;
 }
 
-enum shown { SHOW_COUNTDOWN, SHOW_BOOTLOADER, SHOW_STARTING, SHOW_NOTHING, SHOW_MENU };
+enum shown { SHOW_COUNTDOWN, SHOW_BOOTLOADER, SHOW_FASTBOOT, SHOW_STARTING, SHOW_NOTHING, SHOW_MENU };
 
 static const char *nothing_lines[SCREEN_NOTHING_LINES];
 static unsigned nothing_count;
+static struct partition_row rows[FASTBOOT_PARTITIONS];
+static unsigned row_count;
+static char activity[96];
 static struct menu_entry menu[SCREEN_MENU_ROWS];
 static unsigned menu_system[SCREEN_MENU_ROWS], menu_count, menu_selected;
 
@@ -529,6 +581,8 @@ static void show(enum shown what, unsigned ms, unsigned total, const char *reaso
         screen_countdown(&c, ms, total);
     else if (what == SHOW_BOOTLOADER)
         screen_bootloader(&c, reason);
+    else if (what == SHOW_FASTBOOT)
+        screen_fastboot(&c, reason, activity[0] ? activity : 0, rows, row_count);
     else if (what == SHOW_NOTHING)
         screen_nothing(&c, nothing_lines, nothing_count);
     else if (what == SHOW_MENU)
@@ -640,19 +694,98 @@ static int hold_answer(int fd, int ms, const char *line)
     return 1;
 }
 
-/* Bootloader mode, shown and kept: the daemon stays, so that ipad-hold gets an answer.
- * LABEL: why, briefly, for the screen. */
-static int stay(int hold, const char *reason, const char *label)
+/* the fastboot screen's partitions, with their sizes in MB, or GB with a decimal */
+static void partition_rows(void)
 {
-    char line[160];
-    if (label)
+    static struct fastboot_partition list[FASTBOOT_PARTITIONS];
+    row_count = list_partitions(list);
+    for (unsigned i = 0; i < row_count; i++) {
+        unsigned mb = (unsigned)(list[i].bytes >> 20);
+        memcpy(rows[i].name, list[i].name, sizeof(rows[i].name));
+        rows[i].writable = list[i].writable;
+        if (mb < 1000)
+            snprintf(rows[i].size, sizeof(rows[i].size), "%u MB", mb);
+        else
+            snprintf(rows[i].size, sizeof(rows[i].size), "%u.%u GB", mb >> 10, ((mb & 1023) * 10) >> 10);
+    }
+}
+
+static int store_file(const char *path, const void *data, size_t n)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int bad = fd < 0 || write(fd, data, n) != (long)n;
+    if (fd >= 0)
+        close(fd);
+    return bad;
+}
+
+/* SSH, on every interface, for new connections: sshd's wrapper turns them away while NO_SSH is
+ * there (postinst). launchd is not asked to unload the job: it keeps the port, and the job
+ * cannot have it again before a restart. */
+static void ssh(int on)
+{
+    note("daemon: SSH is %s", on ? "on" : "off");
+    if (on)
+        unlink(NO_SSH);
+    else
+        store_file(NO_SSH, "", 0);
+}
+
+/* what "ipad-boot stop" and its kin left in STOP: 0 nothing, 's' stop, 'f' fastboot, 'h' shell */
+static int stop_asked(void)
+{
+    char word[16];
+    long n = read_text(STOP, word, sizeof(word));
+    if (n < 0)
+        return 0;
+    unlink(STOP);
+    return word[0] == 'f' ? 'f' : word[0] == 's' && word[1] == 'h' ? 'h' : 's';
+}
+
+/* Bootloader mode, shown and kept, in one of two forms: a shell, with SSH, or, with FASTBOOT,
+ * fastboot alone, SSH off. A fastboot command that changes something turns the first into the
+ * second; "ipad-boot shell" (fastboot oem shell) and ipad-hold turn it back. LABEL: why,
+ * briefly, for the screen; 0 leaves the one shown. */
+static int stay(int hold, const char *reason, const char *label, int fastboot)
+{
+    char line[160], now[sizeof(activity)];
+    int shown = 0; /* the fastboot screen, and SSH off */
+    if (label && !fastboot)
         show(SHOW_BOOTLOADER, 0, 0, label);
     screen_dim(DIM);
-    if (hold < 0)
-        return 0;
     snprintf(line, sizeof(line), "ipad-bootloader: staying in iOS (%s)\n", reason);
-    for (;;)
-        hold_answer(hold, 60000, line);
+    /* fastboot's program starts beside this one */
+    for (int i = 0; fastboot && i < 100 && !exists(FASTBOOT_STATUS); i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 0);
+    for (;;) {
+        int asked = stop_asked();
+        long n = read_text(FASTBOOT_STATUS, now, sizeof(now));
+        if (asked == 'f')
+            fastboot = 1, label = label ? label : "Requested by a computer";
+        if (asked == 'h')
+            fastboot = 0;
+        if (n < 0) /* no fastboot on USB: never without SSH too */
+            fastboot = 0;
+        if (fastboot && !shown) {
+            ssh(0);
+            partition_rows();
+            set_status("fastboot", reason);
+        }
+        if (fastboot && (!shown || strcmp(now, activity))) {
+            memcpy(activity, now, sizeof(activity));
+            show(SHOW_FASTBOOT, 0, 0, label);
+        }
+        if (!fastboot && shown) {
+            ssh(1);
+            set_status("bootloader", reason);
+            show(SHOW_BOOTLOADER, 0, 0, n < 0 ? "Fastboot is not on USB" : "Shell requested");
+        }
+        shown = fastboot;
+        if (hold < 0)
+            sleep(1);
+        else if (hold_answer(hold, 300, line))
+            fastboot = 0;
+    }
 }
 
 static int daemon_run(void)
@@ -672,8 +805,9 @@ static int daemon_run(void)
         return 0;
     }
     mark("daemon started");
-    /* A stop file left from before this boot does not count. */
+    /* A stop file left from before this boot does not count, nor does its fastboot mode. */
     unlink(STOP);
+    unlink(NO_SSH);
     load_state(&s);
     failures = s.failures;
     state_evaluate(&s, &c, (long long)time(0));
@@ -742,9 +876,10 @@ static int daemon_run(void)
     if (mode == MODE_BOOTLOADER) {
         note("daemon: bootloader mode: %s (failures %u of %u)", reason, s.failures, c.max_failures);
         set_status("bootloader", reason);
-        return stay(hold, reason, request == REQUEST_BOOTLOADER ? "Requested by Linux"
+        return stay(hold, reason, request == REQUEST_BOOTLOADER ? asked > 0 ? "Requested by a computer" : "Requested by Linux"
                                   : s.failures >= c.max_failures ? "Too many failed boots"
-                                                                  : "No Linux installed");
+                                                                  : "No Linux installed",
+                    request == REQUEST_BOOTLOADER);
     }
 
     /* the systems on the flash, when the helper lists them */
@@ -766,7 +901,7 @@ static int daemon_run(void)
         note("daemon: bootloader mode: nothing to boot (no partition holds an ext4 with /boot/payload.bin)");
         set_status("bootloader", "nothing to boot: no partition holds an ext4 with /boot/payload.bin");
         show(SHOW_NOTHING, 0, 0, 0);
-        return stay(hold, "nothing to boot", 0);
+        return stay(hold, "nothing to boot", 0, 0);
     }
     menu_selected = 0;
     for (unsigned i = 0; i < menu_count; i++)
@@ -800,9 +935,10 @@ static int daemon_run(void)
             }
         }
         const char *why = 0, *label = 0;
-        if (exists(STOP)) {
-            unlink(STOP);
-            why = "stopped by ipad-boot stop", label = "Stopped by ipad-boot stop";
+        int stopped = stop_asked();
+        if (stopped) {
+            why = stopped == 'f' ? "stopped by fastboot over USB" : "stopped by ipad-boot stop";
+            label = stopped == 'f' ? "Requested by a computer" : "Stopped by ipad-boot stop";
         } else if (home_pressed) {
             why = "stopped with the Home button", label = "Home button pressed";
         } else if (hold_answer(hold, 0, "ipad-bootloader: staying in iOS\n")) {
@@ -811,7 +947,7 @@ static int daemon_run(void)
         if (why) {
             note("daemon: bootloader mode: %s", why);
             set_status("bootloader", why);
-            return stay(hold, why, label);
+            return stay(hold, why, label, stopped == 'f');
         }
         if (ms >= total)
             break;
@@ -968,15 +1104,29 @@ static int status(void)
     return 0;
 }
 
-static int stop(void)
+static int stop_with(const char *word)
 {
-    int fd = open(STOP, O_WRONLY | O_CREAT, 0644);
-    if (fd < 0) {
-        out("cannot create " STOP "\n");
+    if (store_file(STOP, word, length_of(word))) {
+        out("cannot write " STOP "\n");
         return 1;
     }
-    close(fd);
+    return 0;
+}
+
+static int stop(void)
+{
+    if (stop_with("stop\n"))
+        return 1;
     say("stop: the daemon stays in bootloader mode if its escape window is still open");
+    return 0;
+}
+
+static int shell(void)
+{
+    unlink(NO_SSH); /* the daemon does so too, if it runs */
+    if (stop_with("shell\n"))
+        return 1;
+    say("shell: iOS stays up with SSH; fastboot mode ends");
     return 0;
 }
 
@@ -988,26 +1138,46 @@ static int boot(void)
     struct config c;
     struct state s;
     unsigned n = 0;
-    int code;
-    for (const char *a = argument; a && *a; a++) {
-        if (*a < '0' || *a > '9' || n > 99) {
-            out("usage: ipad-boot boot [N], N a partition number (ipad-boot systems)\n");
-            return 64;
-        }
-        n = n * 10 + (unsigned)(*a - '0');
-    }
+    int code, count;
     load_config(&c);
     if (!c.helper[0]) {
         out("no helper in " CONF "\n");
         return 1;
+    }
+    if (argument) {
+        char number[12];
+        count = list_systems(c.helper);
+        int found = -1, best = 0, close = 0;
+        for (int i = 0; i < count && best < 2; i++) {
+            snprintf(number, sizeof(number), "%u", systems[i].n);
+            int partition = name_match(argument, systems[i].partition), title = name_match(argument, systems[i].title);
+            int match = !strcmp(argument, number) ? 2 : partition > title ? partition : title;
+            if (match)
+                found = i, best = match, close++;
+        }
+        if (!best || (best == 1 && close > 1)) {
+            out(best ? "several systems have that name but for its case\n"
+                     : "no such system: ipad-boot systems lists them\n");
+            return 64;
+        }
+        if (!systems[found].ok) {
+            say("boot: cannot start %s", systems[found].line);
+            return 1;
+        }
+        n = systems[found].n;
+    } else {
+        /* the one the countdown would start: the last started, else the first that can */
+        unsigned last = last_system();
+        count = list_systems(c.helper);
+        for (int i = 0; i < count; i++)
+            if (systems[i].ok && (!n || systems[i].n == last))
+                n = systems[i].n;
     }
     load_state(&s);
     s.failures = 0;
     s.started = 0;
     if (save_state(&s))
         return 1;
-    if (n)
-        list_systems(c.helper);
     say("boot: failures reset; starting Linux with %s boot", n && launcher_of(n) ? launcher_of(n) : c.helper);
     set_status("booting", "ipad-boot boot");
     code = helper_boot(c.helper, n);
@@ -1093,6 +1263,281 @@ static int restart(void)
         _exit(0);
     }
     return child < 0;
+}
+
+static int flash(void)
+{
+    char *args[] = {RAM_HELPER, "write", (char *)argument, 0};
+    if (!argument) {
+        out("usage: ipad-boot flash PARTITION < IMAGE, PARTITION a number or a name\n");
+        return 64;
+    }
+    return helper_here(args);
+}
+
+static int erase(void)
+{
+    char *args[] = {RAM_HELPER, "erase", (char *)argument, 0};
+    if (!argument) {
+        out("usage: ipad-boot erase PARTITION, PARTITION a number or a name\n");
+        return 64;
+    }
+    return helper_here(args);
+}
+
+/* ---- fastboot over USB --------------------------------------------------------------- */
+
+static unsigned char *fastboot_buffer(size_t size)
+{
+    static unsigned char *p;
+    if (!p)
+        p = malloc(FASTBOOT_DOWNLOAD_MAX);
+    return size <= FASTBOOT_DOWNLOAD_MAX ? p : 0;
+}
+
+/* the UDID, the serial number iOS has on USB; empty when it does not read */
+static const char *udid(void)
+{
+    static char text_udid[48];
+    if (!text_udid[0]) {
+        void *library = dlopen("/usr/lib/libMobileGestalt.dylib", 1);
+        const void *(*ask)(const void *) = library ? (const void *(*)(const void *))dlsym(library, "MGCopyAnswer") : 0;
+        const void *key = CFStringCreateWithCString(0, "UniqueDeviceID", 0x08000100U);
+        const void *value = ask && key ? ask(key) : 0;
+        if (!value || !CFStringGetCString(value, text_udid, sizeof(text_udid), 0x08000100U))
+            text_udid[0] = 0;
+        if (value)
+            CFRelease(value);
+        if (key)
+            CFRelease(key);
+    }
+    return text_udid;
+}
+
+/* KEY's value in the battery's registry entry; 0 when it does not read */
+static int battery(const char *key, char *value, size_t size)
+{
+    static char lines[8192];
+    if (ioreg_text("IOPMPowerSource", lines, sizeof(lines)))
+        return 0;
+    for (const char *p = lines; *p;) {
+        const char *k = key;
+        size_t n = 0;
+        while (*k && *p == *k)
+            p++, k++;
+        if (!*k && *p == '=') {
+            for (p++; *p && *p != '\n' && n < size - 1; p++)
+                value[n++] = *p;
+            value[n] = 0;
+            return 1;
+        }
+        while (*p && *p != '\n')
+            p++;
+        if (*p)
+            p++;
+    }
+    return 0;
+}
+
+static unsigned number_of(const char *s)
+{
+    unsigned n = 0;
+    while (*s >= '0' && *s <= '9')
+        n = n * 10 + (unsigned)(*s++ - '0');
+    return n;
+}
+
+/* the battery's charge in percent, without a division */
+static unsigned charge(void)
+{
+    char value[24];
+    unsigned now = battery("CurrentCapacity", value, sizeof(value)) ? number_of(value) : 0, percent = 0;
+    unsigned full = battery("MaxCapacity", value, sizeof(value)) ? number_of(value) : 0;
+    while (full && percent < 100 && now * 100 >= full * (percent + 1))
+        percent++;
+    return percent;
+}
+
+static const char *const fastboot_vars[] = {
+    "version", "product", "serialno", "hw-revision", "version-bootloader", "version-os", "secure", "unlocked",
+    "is-userspace", "slot-count", "current-slot", "max-download-size", "max-fetch-size", "max-ram-boot-size",
+    "logical-block-size", "erase-block-size", "battery-voltage", "battery-soc", "battery-soc-ok", "battery-current",
+    "default-system", "failed-starts", "countdown", 0};
+
+static int fastboot_var(const char *name, char *value, size_t size)
+{
+    static const char *const fixed[][2] = {
+        {"version", "0.4"}, {"product", DEVICE_NAME}, {"hw-revision", DEVICE_BOARD},
+        {"version-os", "iOS " DEVICE_IOS " (" DEVICE_BUILD ")"}, {"secure", "no"}, {"unlocked", "yes"},
+        {"is-userspace", "no"}, {"slot-count", "0"}, {"current-slot", ""}, {"logical-block-size", "0x1000"},
+        {"erase-block-size", "0x1000"},
+    };
+    struct config c;
+    struct state s;
+    for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++)
+        if (!strcmp(name, fixed[i][0]))
+            return snprintf(value, size, "%s", fixed[i][1]), 1;
+    if (!strcmp(name, "serialno"))
+        return snprintf(value, size, "%s", udid()), 1;
+    if (!strcmp(name, "version-bootloader")) {
+        char version[32];
+        long n = read_text(VERSION_FILE, version, sizeof(version));
+        while (n > 0 && version[n - 1] == '\n')
+            version[--n] = 0;
+        return snprintf(value, size, "ipad-bootloader %s", n > 0 ? version : "(unknown)"), 1;
+    }
+    if (!strcmp(name, "max-download-size"))
+        return snprintf(value, size, "0x%x", FASTBOOT_DOWNLOAD_MAX), 1;
+    if (!strcmp(name, "max-fetch-size"))
+        return snprintf(value, size, "0x%x", FASTBOOT_FETCH_MAX), 1;
+    if (!strcmp(name, "max-ram-boot-size"))
+        return snprintf(value, size, "0x%x", PAYLOAD_MAX), 1;
+    if (!strcmp(name, "battery-voltage"))
+        return battery("Voltage", value, size);
+    if (!strcmp(name, "battery-current"))
+        return battery("InstantAmperage", value, size);
+    if (!strcmp(name, "battery-soc"))
+        return snprintf(value, size, "%u", charge()), 1;
+    if (!strcmp(name, "battery-soc-ok"))
+        return snprintf(value, size, "%s", charge() >= 15 ? "yes" : "no"), 1;
+    load_config(&c);
+    load_state(&s);
+    if (!strcmp(name, "default-system"))
+        return snprintf(value, size, "%u", last_system()), 1;
+    if (!strcmp(name, "failed-starts"))
+        return snprintf(value, size, "%u of %u", s.failures, c.max_failures), 1;
+    if (!strcmp(name, "countdown"))
+        return snprintf(value, size, "%u", c.window), 1;
+    return 0;
+}
+
+/* fastboot_ops.run: the command's standard output goes to OUT with its errors, or, when OUT is
+ * 0, SIZE bytes of it to the computer, which is owed all of them whatever happens */
+static int fastboot_run(const char *const args[], const void *in, size_t n, char *into, size_t size)
+{
+    static char chunk[64 << 10];
+    char *env[] = {PATH_ENV, 0};
+    int from[2], to[2], status = 0, gone = 0;
+    size_t got = 0;
+    long r = 0;
+    if (into)
+        into[0] = 0;
+    if (pipe(from))
+        return -1;
+    if (in && pipe(to)) {
+        close(from[0]), close(from[1]);
+        return -1;
+    }
+    int child = fork();
+    if (child == 0) {
+        int null = open("/dev/null", O_RDWR);
+        signal(13, 0); /* SIGPIPE, SIG_DFL */
+        dup2(in ? to[0] : null, 0);
+        dup2(from[1], 1);
+        dup2(into ? from[1] : null, 2);
+        for (int fd = 3; fd < 32; fd++)
+            close(fd);
+        execve("/usr/libexec/ipad-boot", (char *const *)args, env);
+        _exit(127);
+    }
+    close(from[1]);
+    if (in) {
+        const char *p = in;
+        close(to[0]);
+        while (n && (r = write(to[1], p, n)) > 0)
+            p += r, n -= (size_t)r;
+        close(to[1]);
+    }
+    while (child > 0) {
+        char *at = into && got < size - 1 ? into + got : chunk;
+        size_t room = into && got < size - 1 ? size - 1 - got : sizeof(chunk);
+        r = read(from[0], at, room);
+        if (r < 0 && *__error() == EINTR)
+            continue;
+        if (r <= 0)
+            break;
+        if (into) {
+            if (at != chunk)
+                got += (size_t)r;
+        } else {
+            size_t k = (size_t)r < size - got ? (size_t)r : size - got;
+            gone = gone || usb_function_write(chunk, k);
+            got += k;
+        }
+    }
+    close(from[0]);
+    if (into)
+        into[got] = 0;
+    int whole = into || got == size;
+    for (size_t i = 0; !whole && i < sizeof(chunk); i++)
+        chunk[i] = 0;
+    while (!into && got < size && !gone) {
+        size_t k = size - got < sizeof(chunk) ? size - got : sizeof(chunk);
+        gone = usb_function_write(chunk, k);
+        got += k;
+    }
+    if (child < 0)
+        return -1;
+    while ((r = waitpid(child, &status, 0)) < 0 && *__error() == EINTR)
+        ;
+    if (gone)
+        return -1;
+    return r != child || (status & 0x7f) || !whole ? 1 : (status >> 8) & 0xff;
+}
+
+static const char *fastboot_store(const unsigned char *p, size_t n)
+{
+    static const char path[] = "/var/run/ipad-boot-ram.bin";
+    return store_file(path, p, n) ? 0 : path;
+}
+
+static const unsigned char *fastboot_trampoline(void)
+{
+    static unsigned char page[4097];
+    return read_text(LOADER_DIR "/trampoline.bin", (char *)page, sizeof(page)) == 4096 ? page : 0;
+}
+
+static void fastboot_busy(const char *what)
+{
+    static int shown = -1;
+    if (!what && !shown)
+        return;
+    shown = !!what;
+    store_file(FASTBOOT_STATUS, what ? what : "", what ? length_of(what) : 0);
+    if (what && !exists(STOP)) /* a countdown that runs ends in bootloader mode */
+        store_file(STOP, "fastboot\n", 9);
+}
+
+/* The fastboot device. When it cannot be, ptpd takes the interface it would have had: iOS is
+ * not on USB without either, and ipad-ssh and ipad-hold need it. */
+static int fastboot(void)
+{
+    static const struct fastboot_ops fastboot_ops = {
+        usb_function_read, usb_function_write, fastboot_buffer, fastboot_var, fastboot_vars, list_partitions,
+        fastboot_run, fastboot_store, fastboot_trampoline, fastboot_busy};
+    char tries[8];
+    int code = 0;
+    long n = read_text(FASTBOOT_TRIES, tries, sizeof(tries));
+    const char *failed = "starting: it ended three times";
+    signal(13, (void (*)(int))1); /* SIGPIPE, SIG_IGN */
+    if (n < 3) {
+        store_file(FASTBOOT_TRIES, "xxx", (size_t)(n < 0 ? 1 : n + 1));
+        failed = usb_function_open(&code);
+    }
+    if (failed) {
+        char *args[] = {LAUNCHCTL, "load", "-F", PTPD_PLIST, 0};
+        unlink(FASTBOOT_STATUS);
+        note("fastboot: not on USB: %s failed (0x%x); ptpd takes its place", failed, (unsigned)code);
+        run(args, 0, 0);
+        return 0;
+    }
+    unlink(FASTBOOT_TRIES);
+    note("fastboot: on USB");
+    store_file(FASTBOOT_STATUS, "", 0);
+    for (;;) {
+        fastboot_serve(&fastboot_ops); /* until there is no computer */
+        sleep(1);
+    }
 }
 
 static int list(void)
@@ -1207,6 +1652,9 @@ static int enable(void)
         say("enable: no helper found; set helper= in " CONF);
     errors = each_listed("unload", 0);
     errors += launchctl("load", CONSOLE_PLIST);
+    /* fastboot provides the USB interface that was ptpd's */
+    errors += launchctl("unload", PTPD_PLIST);
+    errors += launchctl("load", FASTBOOT_PLIST);
     say("enable: bootloader mode is on; from the next restart iOS starts without its user interface and "
         "starts Linux after a %u s escape window", c.window);
     return errors ? 1 : 0;
@@ -1218,6 +1666,8 @@ static int disable(void)
     if (config_set("enabled", "no"))
         return 1;
     errors = each_listed("load", 1);
+    errors += launchctl("unload", FASTBOOT_PLIST);
+    errors += launchctl("load", PTPD_PLIST);
     say("disable: bootloader mode is off; the home screen is back, and stays from the next restart");
     /* Last: when run from the console, this ends the shell that runs it. */
     errors += launchctl("unload", CONSOLE_PLIST);
@@ -1230,13 +1680,15 @@ int main(int argc, char **argv)
         const char *name;
         int (*run)(void);
     } commands[] = {
-        {"daemon", daemon_run}, {"console", console}, {"status", status}, {"stop", stop},
+        {"daemon", daemon_run}, {"console", console}, {"status", status}, {"stop", stop},         {"shell", shell},
         {"boot", boot},         {"reset", reset},     {"enable", enable}, {"disable", disable},
         {"systems", list},    {"ram", ram},           {"partitions", partitions},
-        {"dump", dump},       {"reboot", restart},
+        {"dump", dump},       {"reboot", restart},    {"flash", flash},   {"erase", erase},
+        {"fastboot", fastboot},
     };
     openlog("ipad-boot", 0x01, 3 << 3); /* LOG_PID, LOG_DAEMON */
-    if ((argc == 3 && (!strcmp(argv[1], "boot") || !strcmp(argv[1], "ram") || !strcmp(argv[1], "reboot"))) ||
+    if ((argc == 3 && (!strcmp(argv[1], "boot") || !strcmp(argv[1], "ram") || !strcmp(argv[1], "reboot") ||
+                       !strcmp(argv[1], "flash") || !strcmp(argv[1], "erase"))) ||
         ((argc == 3 || argc == 5) && !strcmp(argv[1], "dump")))
         argument = argv[2];
     if (argument && argc == 5)
@@ -1245,8 +1697,9 @@ int main(int argc, char **argv)
         for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
             if (!strcmp(argv[1], commands[i].name))
                 return commands[i].run();
-    out("usage: ipad-boot status|systems|stop|boot [N]|reset|enable|disable\n"
+    out("usage: ipad-boot status|systems|stop|shell|boot [SYSTEM]|reset|enable|disable\n"
         "       ipad-boot ram FILE|partitions|dump PARTITION [OFFSET BYTES]|reboot [bootloader|poweroff]\n"
-        "       (daemon and console are run by launchd)\n");
+        "       ipad-boot flash PARTITION < IMAGE|erase PARTITION\n"
+        "       (daemon, console and fastboot are run by launchd)\n");
     return 64;
 }

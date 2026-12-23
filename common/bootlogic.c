@@ -4,7 +4,7 @@
 static const char *const protected_labels[] = {
     "absinthe", "jb", "sshd", "openssh", "wifid", "wifiFirmwareLoader", "configd", "lockdown", "powerd",
     "notifyd", "syslogd", "keybagd", "mDNSResponder", "launchd", "fairplayd", "fseventsd", "UserEventAgent",
-    "ptpd", /* every USB configuration has its interface: without it iOS never appears on USB */
+    "ptpd", /* iOS is on USB only with the interface it, or ipad-boot fastboot in its place, provides */
     "ipad-bootloader",
 };
 
@@ -381,4 +381,16 @@ int list_next(const char *text, size_t n, size_t *at, char *label, size_t size)
         return 1;
     }
     return 0;
+}
+
+int name_match(const char *typed, const char *name)
+{
+    int match = 2;
+    for (; *typed && *name; typed++, name++)
+        if (*typed != *name) {
+            if (lower(*typed) != lower(*name))
+                return 0;
+            match = 1;
+        }
+    return *typed || *name ? 0 : match;
 }

@@ -20,12 +20,21 @@
  *                                       remembers the TOKEN.
  *   ipad-bootloader-helper ram FILE     start the payload FILE (an iOS path) once, from RAM:
  *                                       no partition is needed, read or changed
- *   ipad-bootloader-helper partitions   every partition: "partition N NAME BYTES"
- *                                       (tab-separated)
+ *   ipad-bootloader-helper partitions   every partition: "partition N NAME BYTES CONTENTS
+ *                                       ACCESS" (tab-separated; CONTENTS hfs, ext4 or raw;
+ *                                       ACCESS linux for one "write" takes, else ios)
  *   ipad-bootloader-helper dump PARTITION [OFFSET BYTES]
  *                                       a partition (its number or name), or whole 4096-byte
  *                                       blocks of it, to standard output; errors go to
  *                                       standard error
+ *   ipad-bootloader-helper write PARTITION
+ *                                       the image on standard input, raw or Android's sparse
+ *                                       format, into a Linux partition, each piece read back
+ *   ipad-bootloader-helper erase PARTITION
+ *                                       zeros over all of a Linux partition
+ *
+ * write and erase never touch the first two partitions, iOS's System and Data, nor one that
+ * is mounted or whose size in the partition table is not the one iOS runs with.
  *
  * Without N: the partition named Linux when it holds a system to start, else the
  * first partition that does.
@@ -48,6 +57,7 @@
  *
  * Every line it says also goes to iOS's system log (syslog, facility daemon).
  */
+#include "bootlogic.h"
 #include "device.h"
 #include "flash_check.h"
 #include "flash_profile.h"
@@ -58,6 +68,10 @@ typedef __SIZE_TYPE__ size_t;
 extern int open(const char *, int, ...);
 extern long read(int, void *, unsigned long);
 extern int close(int);
+extern int ioctl(int, unsigned long, ...);
+extern int fsync(int);
+extern int getfsstat(void *, int, int);
+extern void *memcpy(void *, const void *, size_t);
 extern int strcmp(const char *, const char *);
 extern int memcmp(const void *, const void *, size_t);
 extern unsigned char *CC_SHA256(const void *, unsigned int, unsigned char *);
@@ -365,12 +379,32 @@ static long long partition_bytes(unsigned i)
 	return (long long)(table.entry[i].last - table.entry[i].first + 1) * GPT_SECTOR;
 }
 
+/* iOS's System and Data come first; those after them are Linux's */
+static int is_linux(unsigned i) { return i >= 2; }
+
+/* what partition I holds, from its first block */
+static const char *contents(unsigned i)
+{
+	static unsigned char block[GPT_SECTOR];
+	char path[32];
+	snprintf(path, sizeof(path), DISK "s%u", i + 1);
+	dev = open(path, 0);
+	if (dev < 0)
+		return "raw";
+	int bad = ext4_dev_read(0, block, sizeof(block));
+	close(dev);
+	if (!bad && block[1024] == 'H' && (block[1025] == '+' || block[1025] == 'X'))
+		return "hfs";
+	return !bad && block[1080] == 0x53 && block[1081] == 0xef ? "ext4" : is_linux(i) ? "raw" : "hfs";
+}
+
 static int list_partitions(void)
 {
 	char line[128];
 	unsigned count = partitions();
 	for (unsigned i = 0; i < count; i++) {
-		snprintf(line, sizeof(line), "partition\t%u\t%s\t%lld\n", i + 1, table.entry[i].name, partition_bytes(i));
+		snprintf(line, sizeof(line), "partition\t%u\t%s\t%lld\t%s\t%s\n", i + 1, table.entry[i].name,
+			 partition_bytes(i), contents(i), is_linux(i) ? "linux" : "ios");
 		write(1, line, length(line));
 	}
 	if (!count)
@@ -378,28 +412,41 @@ static int list_partitions(void)
 	return count ? 0 : 78;
 }
 
+/* the partition NAME (in any case, or its number), from 0; -1 when there is none, said */
+static int named(const char *name)
+{
+	unsigned count = partitions();
+	long long n = number(name);
+	int found = -1, close = 0;
+	for (unsigned i = 0; i < count; i++) {
+		int match = n == (long long)i + 1 ? 2 : name_match(name, table.entry[i].name);
+		if (match == 2)
+			return (int)i;
+		if (match)
+			found = (int)i, close++;
+	}
+	if (close == 1)
+		return found;
+	complain(close ? "several partitions have that name but for its case" : "there is no such partition");
+	return -1;
+}
+
 /* BYTES from OFFSET of the partition NAME (or its number) to standard output */
 static int dump(const char *name, const char *offset, const char *bytes)
 {
 	enum { PIECE = 1 << 20 };
 	char path[32];
-	unsigned i, count = partitions();
-	long long n = number(name), at = offset ? number(offset) : 0, left;
+	long long at = offset ? number(offset) : 0, left;
 	unsigned char *p = malloc(PIECE);
-	int fd;
-	for (i = 0; i < count; i++)
-		if (n == (long long)i + 1 || !strcmp(table.entry[i].name, name))
-			break;
-	if (i == count || !p) {
-		complain("there is no such partition");
+	int fd, i = named(name);
+	if (i < 0 || !p)
 		return 78;
-	}
 	left = bytes ? number(bytes) : partition_bytes(i);
 	if (at < 0 || left <= 0 || (at | left) & (GPT_SECTOR - 1) || at + left > partition_bytes(i)) {
 		complain("OFFSET and BYTES must be whole 4096-byte blocks inside the partition");
 		return 64;
 	}
-	snprintf(path, sizeof(path), DISK "s%u", i + 1);
+	snprintf(path, sizeof(path), DISK "s%d", i + 1);
 	fd = open(path, 0);
 	if (fd < 0 || lseek(fd, at, 0) != at) {
 		complain("the partition does not open");
@@ -421,6 +468,103 @@ static int dump(const char *name, const char *offset, const char *bytes)
 	}
 	close(fd);
 	free(p);
+	return 0;
+}
+
+static unsigned char *back;	/* what image_out reads back */
+
+static long image_in(void *p, unsigned long n)
+{
+	unsigned long got = 0;
+	long r = 0;
+	while (got < n && (r = read(0, (char *)p + got, n - got)) > 0)
+		got += (unsigned long)r;
+	return r < 0 ? -1 : (long)got;
+}
+
+static int image_out(unsigned long long at, const unsigned char *p, unsigned long n)
+{
+	if (lseek(dev, (long long)at, 0) != (long long)at || write(dev, p, n) != (long)n)
+		return -1;
+	return ext4_dev_read(at, back, n) || memcmp(back, p, n) ? -1 : 0;
+}
+
+#include "image.c"
+
+/* Darwin's struct statfs: 2168 bytes, the device's name in f_mntfromname at 1112 */
+enum { STATFS = 2168, STATFS_FROM = 1112, MOUNTS = 16 };
+
+/* why partition I must not be written now, or 0 */
+static const char *not_writable(unsigned i)
+{
+	static char mounts[MOUNTS * STATFS];
+	char block[32], raw[32];
+	unsigned long long blocks = 0;
+	unsigned int size = 0;
+	int count, fd;
+	if (!is_linux(i))
+		return "System and Data are iOS's own: never written";
+	snprintf(block, sizeof(block), "/dev/disk0s1s%u", i + 1);
+	snprintf(raw, sizeof(raw), DISK "s%u", i + 1);
+	count = getfsstat(mounts, sizeof(mounts), 2);	/* MNT_NOWAIT */
+	if (count < 1 || count >= MOUNTS)
+		return "iOS's mounts do not read";
+	for (int k = 0; k < count; k++)
+		if (!strcmp(mounts + k * STATFS + STATFS_FROM, block) || !strcmp(mounts + k * STATFS + STATFS_FROM, raw))
+			return "the partition is mounted";
+	fd = open(raw, 0);
+	if (fd < 0)
+		return "the partition does not open";
+	/* DKIOCGETBLOCKSIZE, DKIOCGETBLOCKCOUNT */
+	int bad = ioctl(fd, 0x40046418UL, &size) || ioctl(fd, 0x40086419UL, &blocks);
+	close(fd);
+	if (bad || size != GPT_SECTOR || blocks != table.entry[i].last - table.entry[i].first + 1)
+		return "its size is not the partition table's: restart the iPad, then write it";
+	return 0;
+}
+
+/* standard input into the partition NAME, or zeros over all of it */
+static int write_partition(const char *name, int erase)
+{
+	static const unsigned char zeros[4];
+	char path[32], line[160];
+	unsigned long long done = 0;
+	unsigned char *piece = malloc(IMAGE_PIECE);
+	const char *why;
+	int i = named(name);
+	back = malloc(IMAGE_PIECE);
+	if (i < 0 || !piece || !back)
+		return 78;
+	why = not_writable((unsigned)i);
+	if (why) {
+		complain(why);
+		return 77;
+	}
+	snprintf(path, sizeof(path), DISK "s%d", i + 1);
+	dev = open(path, 2);
+	if (dev < 0) {
+		complain("the partition does not open for writing");
+		return 74;
+	}
+	syslog(LOG_NOTICE, "%s %s (partition %d)", erase ? "erasing" : "writing", table.entry[i].name, i + 1);
+	if (erase)
+		why = image_fill(0, (unsigned long long)partition_bytes((unsigned)i), zeros, piece);
+	else
+		why = image_write((unsigned long long)partition_bytes((unsigned)i), piece, &done);
+	if (fsync(dev) && !why)
+		why = image_failed;
+	close(dev);
+	sync();
+	if (why) {
+		complain(why);
+		return 74;
+	}
+	if (erase)
+		snprintf(line, sizeof(line), "%s (partition %d): erased", table.entry[i].name, i + 1);
+	else
+		snprintf(line, sizeof(line), "%s (partition %d): %llu KiB written and read back", table.entry[i].name,
+			 i + 1, done >> 10);
+	say(line);
 	return 0;
 }
 
@@ -481,8 +625,9 @@ int main(int argc, char **argv)
 	const char *cmd = argc >= 2 ? argv[1] : "";
 	int takes_n = !strcmp(cmd, "check") || !strcmp(cmd, "boot") || !strcmp(cmd, "request");
 	int ram = !strcmp(cmd, "ram"), dumps = !strcmp(cmd, "dump"), lists = !strcmp(cmd, "partitions");
+	int erases = !strcmp(cmd, "erase"), writes = !strcmp(cmd, "write") || erases;
 	if (!(argc == 2 && (takes_n || lists || !strcmp(cmd, "flash") || !strcmp(cmd, "systems"))) &&
-	    !(argc == 3 && (takes_n || ram || dumps)) && !(argc == 5 && dumps))
+	    !(argc == 3 && (takes_n || ram || dumps || writes)) && !(argc == 5 && dumps))
 		return 64;
 	openlog("ipad-bootloader-helper", LOG_PID, LOG_DAEMON);
 	if (!strcmp(cmd, "flash")) {
@@ -505,6 +650,8 @@ int main(int argc, char **argv)
 		return dump(argv[2], argc == 5 ? argv[3] : 0, argc == 5 ? argv[4] : 0);
 	if (!flash_supported())
 		return 77;
+	if (writes)
+		return write_partition(argv[2], erases);
 	if (!strcmp(cmd, "systems"))
 		return systems() ? 0 : 78;
 	n = ram ? 0 : choose(argc == 3 ? argv[2] : 0);

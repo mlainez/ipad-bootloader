@@ -43,6 +43,8 @@ int main(int argc, char **argv)
     };
     static const char *const why[] = {"Linux (partition 4): no /boot/payload.bin",
                                       "Debian (partition 5): its journal needs recovery"};
+    static const struct partition_row rows[] = {
+        {"System", "1.0 GB", 0}, {"Data", "12.7 GB", 0}, {"Nerves", "1.0 GB", 1}};
     screen_menu(&c, systems, 2, 1, 6000, 15000);
     save(argv[1], "1-menu");
     screen_countdown(&c, 2000, 5000);
@@ -53,5 +55,7 @@ int main(int argc, char **argv)
     save(argv[1], "4-stopped");
     screen_nothing(&c, why, 2);
     save(argv[1], "5-nothing");
+    screen_fastboot(&c, "Requested by a computer", 0, rows, 3);
+    save(argv[1], "6-fastboot");
     return 0;
 }

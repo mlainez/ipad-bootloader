@@ -232,6 +232,37 @@ static void stop_hint(const struct canvas *c, int y)
     canvas_text(c, &font_small, -1, y + 120, SECONDARY, "or run ipad-hold over USB");
 }
 
+void screen_fastboot(const struct canvas *c, const char *reason, const char *activity, const struct partition_row *rows,
+                     unsigned n)
+{
+    int px = 72, pw = (int)canvas_width(c) - 2 * px, tx = px + 32, right = px + pw - 32, y = 262;
+    char line[64];
+    canvas_fill(c, BACKGROUND);
+    canvas_text(c, &font_title, -1, 132, LABEL, "Fastboot");
+    canvas_text(c, &font_small, -1, 178, SECONDARY, reason);
+    if (n > SCREEN_FASTBOOT_ROWS)
+        n = SCREEN_FASTBOOT_ROWS;
+    if (n) {
+        canvas_text(c, &font_small, tx, y - 18, SECONDARY, "Partitions");
+        canvas_round_rect(c, px, y, pw, (int)n * 76, 20, PANEL);
+        for (unsigned i = 0; i < n; i++, y += 76) {
+            const char *access = rows[i].writable ? "Flash or dump" : "Dump only";
+            if (i)
+                canvas_round_rect(c, tx, y, pw - 32, 1, 0, SEPARATOR);
+            canvas_text(c, &font_label, tx, y + 47, LABEL, fit(&font_label, rows[i].name, 230, line, sizeof(line)));
+            canvas_text(c, &font_small, tx + 250, y + 46, SECONDARY, rows[i].size);
+            canvas_text(c, &font_small, right - (int)text_width(&font_small, access), y + 46,
+                        rows[i].writable ? LABEL : SECONDARY, access);
+        }
+        y += 44;
+    }
+    canvas_round_rect(c, px, y, pw, 92, 20, PANEL);
+    canvas_text(c, &font_label, -1, y + 56, activity ? LABEL : SECONDARY,
+                fit(&font_label, activity ? activity : "Ready for a computer on USB", (unsigned)pw - 64, line, sizeof(line)));
+    canvas_text(c, &font_small, -1, 932, SECONDARY, "fastboot continue starts Linux");
+    canvas_text(c, &font_small, -1, 972, TERTIARY, "iPad bootloader");
+}
+
 void screen_nothing(const struct canvas *c, const char *const *lines, unsigned n)
 {
     char cut[128];

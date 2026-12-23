@@ -5,11 +5,13 @@
 # that was set; when it is on, enabling again covers jobs added to the list.
 [ "$1" = configure ] || exit 0
 chown root:wheel /usr/libexec/ipad-boot /Library/LaunchDaemons/local.ipad-bootloader.plist \
-    /Library/LaunchDaemons/local.ipad-bootloader.console.plist /etc/ipad-bootloader.conf \
+    /Library/LaunchDaemons/local.ipad-bootloader.console.plist \
+    /Library/LaunchDaemons/local.ipad-bootloader.fastboot.plist /etc/ipad-bootloader.conf \
     /usr/share/ipad-bootloader/disable.list
 chmod 755 /usr/libexec/ipad-boot
 chmod 644 /Library/LaunchDaemons/local.ipad-bootloader.plist \
-    /Library/LaunchDaemons/local.ipad-bootloader.console.plist /etc/ipad-bootloader.conf \
+    /Library/LaunchDaemons/local.ipad-bootloader.console.plist \
+    /Library/LaunchDaemons/local.ipad-bootloader.fastboot.plist /etc/ipad-bootloader.conf \
     /usr/share/ipad-bootloader/disable.list
 mkdir -p /var/db/ipad-bootloader
 
@@ -29,6 +31,17 @@ if [ -x /usr/bin/ssh-keygen ] && [ -f "$conf" ]; then
             chmod 644 "$conf.new" && mv "$conf.new" "$conf"
         rm -f "$conf.new"
     fi
+fi
+
+# In fastboot mode SSH is off: launchd starts sshd through this script for each connection,
+# and it turns them away while the bootloader's file is there (gone at each start of iOS).
+wrapper=/usr/libexec/sshd-keygen-wrapper
+gate='[ ! -e /var/run/ipad-boot.nossh ] || exit 0 # ipad-bootloader'
+if [ "$(head -c 9 "$wrapper" 2>/dev/null)" = "#!/bin/sh" ] && ! grep -q "# ipad-bootloader\$" "$wrapper"; then
+    { echo "#!/bin/sh"; echo "$gate"; sed 1d "$wrapper"; } > "$wrapper.new" &&
+        sh -n "$wrapper.new" && chown root:wheel "$wrapper.new" && chmod 755 "$wrapper.new" &&
+        mv "$wrapper.new" "$wrapper"
+    rm -f "$wrapper.new"
 fi
 enabled=no
 while IFS='= ' read -r key value; do

@@ -14,8 +14,9 @@ san=(-std=gnu11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined)
 cc "${san[@]}" -Icommon common/test/test_screen.c common/screen.c common/fonts.c -o "$out/test_screen"
 "$out/test_screen"
 python3 -I host/tests/test_ipadkit.py -q >/dev/null 2>&1 || { python3 -I host/tests/test_ipadkit.py; exit 1; }
-python3 -I host/tests/test_fastboot.py -q >/dev/null 2>&1 || { python3 -I host/tests/test_fastboot.py; exit 1; }
-echo "fastboot: the server answers $(command -v fastboot >/dev/null && echo "the fastboot program" || echo "(program tests skipped: no fastboot)") as specified"
+cc "${san[@]}" -Icommon common/test/fastboot_tcp.c common/fastboot.c common/bootlogic.c -o "$out/fastboot_tcp"
+python3 -I host/tests/test_fastboot.py "$out/fastboot_tcp" > "$out/fastboot.log" 2>&1 || { cat "$out/fastboot.log"; exit 1; }
+echo "fastboot: the iPad's code answers $(command -v fastboot >/dev/null && echo "the fastboot program" || echo "(skipped: no fastboot)") as specified"
 echo "ipadkit: the GPT parser, the flash check and the device descriptions behave as specified"
 ios/launcher/test/run.sh | tail -n 1
 cc "${san[@]}" ios/partition/test/test_gpt_plan.c ios/partition/gpt_plan.c -o "$out/test_gpt_plan"
@@ -89,10 +90,13 @@ console = plistlib.loads((d / "local.ipad-bootloader.console.plist").read_bytes(
 assert daemon["Label"] == "local.ipad-bootloader"
 assert daemon["ProgramArguments"] == ["/usr/libexec/ipad-boot", "daemon"]
 assert daemon["RunAtLoad"] is True and daemon.get("KeepAlive", False) is False
+fastboot = plistlib.loads((d / "local.ipad-bootloader.fastboot.plist").read_bytes())
+assert fastboot["ProgramArguments"] == ["/usr/libexec/ipad-boot", "fastboot"] and fastboot["RunAtLoad"] is True
+assert fastboot["Disabled"] is True and fastboot["KeepAlive"] == {"SuccessfulExit": False}
 assert console["Label"] == "local.ipad-bootloader.console"
 assert console["ProgramArguments"] == ["/usr/libexec/ipad-boot", "console"]
 assert console["KeepAlive"] is True and console["RunAtLoad"] is True
-print("plists: the daemon runs once at load, the console is kept alive")
+print("plists: the daemon runs once at load, the console is kept alive, fastboot waits for enable")
 PY
 
     # The package writer, on the prebuilt programs and stand-ins for Apple's files.
@@ -143,6 +147,8 @@ expected = {
     "./usr/libexec/ipad-boot": 0o755,
     "./Library/LaunchDaemons/local.ipad-bootloader.plist": 0o644,
     "./Library/LaunchDaemons/local.ipad-bootloader.console.plist": 0o644,
+    "./Library/LaunchDaemons/local.ipad-bootloader.fastboot.plist": 0o644,
+    "./usr/share/ipad-bootloader/VERSION": 0o644,
     "./etc/ipad-bootloader.conf": 0o644,
     "./usr/share/ipad-bootloader/disable.list": 0o644,
     "./usr/libexec/ipad-bootloader-helper": 0o755,

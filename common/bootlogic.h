@@ -102,4 +102,8 @@ int list_next(const char *text, size_t n, size_t *at, char *label, size_t size);
  * length. */
 size_t decimal(unsigned long long v, char *out);
 
+/* A name typed by hand against one of a list's: 2 when equal, 1 when only the case of ASCII
+ * letters differs, else 0. The list's user takes a 2, else a 1 that is the only one. */
+int name_match(const char *typed, const char *name);
+
 #endif

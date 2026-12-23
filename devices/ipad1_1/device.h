@@ -7,6 +7,7 @@
 #define DEVICE_NAME "iPad1,1"
 #define DEVICE_BUILD "9B206"
 #define DEVICE_IOS "5.1.1"
+#define DEVICE_BOARD "K48AP"
 /* The dock connector's serial pins reach the iAP UART; iapd, which owns it,
  * is in the disable list. */
 #define CONSOLE_TTY "/dev/tty.iap"
@@ -20,7 +21,10 @@
 #define HELPERS {"/usr/libexec/ipad-bootloader-helper", "/usr/libexec/nerves-ipad1-helper", \
                  "/usr/libexec/k48ap-buildroot-helper"}
 
-/* The helper that starts a payload file and reads partitions, whatever the configuration names. */
+/* ptpd, whose USB interface fastboot takes */
+#define PTPD_PLIST SYSTEM_DAEMONS "com.apple.usbptpd.plist"
+
+/* The helper that starts a payload file and reads and writes partitions, whatever the configuration names. */
 #define RAM_HELPER "/usr/libexec/ipad-bootloader-helper"
 
 /* Other launchers, each starting the system it knows in a partition that is not ext4: the

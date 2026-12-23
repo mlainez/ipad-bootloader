@@ -95,6 +95,19 @@ int main(int argc, char **argv)
     screen_bootloader(&c, "Home button pressed");
     CHECK(box(&x0, &x1, &y0, &y1) > 0 && x0 >= 16 && x1 <= SH - 17 && y1 < SW - 16);
     save(dir, "bootloader");
+    {
+        static const struct partition_row rows[] = {
+            {"System", "1.0 GB", 0}, {"Data", "12.7 GB", 0}, {"Nerves", "1.0 GB", 1},
+            {"A name as long as they come, 36 chars", "256 MB", 1}, {"Fifth", "64 MB", 1}, {"Sixth", "64 MB", 1},
+            {"Seventh", "not shown", 1}};
+        for (unsigned n = 0; n <= 7; n++) {
+            screen_fastboot(&c, "Too many failed boots", n & 1 ? "Reading a name as long as they come: 12 of 13104 MB" : 0,
+                            rows, n);
+            CHECK(box(&x0, &x1, &y0, &y1) > 0 && x0 >= 16 && x1 <= SH - 17 && y1 < SW - 16);
+        }
+        screen_fastboot(&c, "Requested by a computer", "Reading Nerves: 448 of 1024 MB", rows, 3);
+        save(dir, "fastboot");
+    }
     screen_starting(&c);
     CHECK(box(&x0, &x1, &y0, &y1) > 0 && x0 >= 16 && x1 <= SH - 17);
     save(dir, "starting");

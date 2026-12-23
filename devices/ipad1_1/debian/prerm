@@ -6,6 +6,12 @@ case "$1" in
 remove|deconfigure)
     /usr/libexec/ipad-boot disable || true
     launchctl unload /Library/LaunchDaemons/local.ipad-bootloader.plist 2>/dev/null || true
+    wrapper=/usr/libexec/sshd-keygen-wrapper
+    if grep -q "# ipad-bootloader\$" "$wrapper" 2>/dev/null; then
+        sed "/# ipad-bootloader\$/d" "$wrapper" > "$wrapper.new" && sh -n "$wrapper.new" &&
+            chmod 755 "$wrapper.new" && mv "$wrapper.new" "$wrapper"
+    fi
+    rm -f /var/run/ipad-boot.nossh
     sync
     ;;
 esac

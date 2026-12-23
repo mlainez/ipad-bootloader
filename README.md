@@ -80,9 +80,9 @@ About 55 s after power-on the screen shows one of:
 | one system | the **Autoboot** countdown (5 s), then that system |
 | several systems | **Choose a system**: tap one; the countdown starts the one started last |
 
-| Choose a system | Autoboot | Starting | Stopped | Nothing to boot |
-|---|---|---|---|---|
-| <img src="docs/screens/1-menu.png" width="150" alt="Choose a system: Nerves and Buildroot, with a countdown"> | <img src="docs/screens/2-countdown.png" width="150" alt="The autoboot countdown"> | <img src="docs/screens/3-starting.png" width="150" alt="Starting Linux"> | <img src="docs/screens/4-stopped.png" width="150" alt="Autoboot stopped: shell over USB or boot Linux"> | <img src="docs/screens/5-nothing.png" width="150" alt="Nothing to boot, with what each partition lacks"> |
+| Choose a system | Autoboot | Starting | Stopped | Nothing to boot | Fastboot |
+|---|---|---|---|---|---|
+| <img src="docs/screens/1-menu.png" width="150" alt="Choose a system: Nerves and Buildroot, with a countdown"> | <img src="docs/screens/2-countdown.png" width="150" alt="The autoboot countdown"> | <img src="docs/screens/3-starting.png" width="150" alt="Starting Linux"> | <img src="docs/screens/4-stopped.png" width="150" alt="Autoboot stopped: shell over USB or boot Linux"> | <img src="docs/screens/5-nothing.png" width="150" alt="Nothing to boot, with what each partition lacks"> | <img src="docs/screens/6-fastboot.png" width="150" alt="Fastboot: the partitions, and what each allows"> |
 
 `scripts/screenshots` draws them from `common/screen.c`, as the iPad does.
 
@@ -115,27 +115,47 @@ is up in bootloader mode.
 `ipad-boot enable` turns bootloader mode on again. Removing the package
 (`dpkg -r local.ipad-bootloader.ipad1`) does the same as disable.
 
-## Kernels from RAM, and fastboot
+## Fastboot
 
-With the iPad held in iOS, `scripts/ipad-fastboot` runs the standard `fastboot` program on it:
+In iOS the iPad is a fastboot device on its USB cable: the standard `fastboot` program finds it,
+with nothing of this project on the computer.
 
 ```sh
-scripts/ipad-fastboot boot payload.bin               # start it from RAM, once
-scripts/ipad-fastboot boot zImage-dtb initramfs.gz   # a zImage with its device tree appended
-scripts/ipad-fastboot fetch Nerves nerves.img        # a partition into a file
-scripts/ipad-fastboot getvar all
-scripts/ipad-fastboot reboot [bootloader]            # bootloader: stay in iOS once
-scripts/ipad-fastboot continue                       # start the installed Linux
-scripts/ipad-fastboot oem systems|partitions|status|poweroff
+fastboot devices
+fastboot getvar all                     # versions, battery, partitions and which can be written
+fastboot reboot bootloader              # restart into fastboot mode
+fastboot flash Nerves nerves.img        # an image into a Linux partition
+fastboot fetch Nerves nerves.img        # a partition into a file
+fastboot erase Nerves
+fastboot boot payload.bin               # start a kernel from RAM, once
+fastboot boot zImage-dtb initramfs.gz   # a zImage with its device tree appended
+fastboot continue                       # start the installed Linux
+fastboot oem boot Nerves                # start a system by its partition's name or number
+fastboot oem shell                      # end fastboot mode: SSH is on again
+fastboot oem help                       # systems, partitions, status, reset, poweroff
 ```
 
-The bootloader writes no partition for `boot`, and the next restart starts the installed system
-again. The kernel, its device tree and the initramfs take at most 8 MiB together. What the
-kernel itself does to the flash is up to it: test with a system that runs from its initramfs.
-Each command runs an `ipad-boot` command on the iPad (`ram`, `dump`, `partitions`, `reboot`,
-`boot`), which work over `scripts/ipad-ssh` too. `flash` and `erase` are refused: `./flash`
-writes systems, with its checks. A partition iOS has mounted (System, Data) changes while it is
-read, so its image may not be consistent.
+Partition names are taken in any case. `devices` and `getvar` only look: they work during the countdown and do not stop it. A command that
+reads, writes or starts something does, and puts the iPad in fastboot mode, which shows what
+fastboot does. Linux is no fastboot device: restart it into the bootloader first.
+
+In fastboot mode SSH is off, over USB and Wi-Fi, until the next restart. `fastboot oem shell` or
+`scripts/ipad-hold` ends it: the iPad shows **Stopped** and `scripts/ipad-ssh` works again. The
+Home button during the countdown goes straight there.
+
+`flash` and `erase` take only Linux partitions. System and Data are iOS's own and always refused,
+as is a partition that is mounted, or an image larger than the partition (its size is on the screen
+and in `getvar all`). Each piece written is read back. An image is written as it is:
+fastboot does not check that a system in it can start (`./flash` does, for an ext4 one). A
+partition iOS has mounted changes while it is read, so its dump may not be consistent.
+
+`boot` writes no partition, and the next restart starts the installed system again. The kernel,
+its device tree and the initramfs take at most 8 MiB together. What the kernel itself does to the
+flash is up to it: test with a system that runs from its initramfs.
+
+Each command runs an `ipad-boot` command (`ram`, `dump`, `flash`, `erase`, `partitions`, `reboot`,
+`boot`), which work over `scripts/ipad-ssh` too. On Linux, `fastboot` needs access to the USB
+device: the udev rules of the android-tools package may not list Apple's (05ac).
 
 ## Partitions
 
@@ -206,7 +226,7 @@ toolchain.
 | Path | |
 |---|---|
 | `install`, `partition`, `flash` | the computer-side tools |
-| `host/ipadkit/` | their Python package: steps, the device descriptions, usbmux, SSH, the fastboot server |
+| `host/ipadkit/` | their Python package: steps, the device descriptions, usbmux, SSH |
 | `common/` | `ipad-boot`: daemon, screens, touch, CLI; the boot decisions |
 | `ios/launcher/` | the helper: finds ext4 systems, checks and stages payloads |
 | `ios/partition/` | `ipad-partition` and its table planner, with host tests |
@@ -218,7 +238,7 @@ Adding a device: [devices/README.md](devices/README.md).
 ## Safety
 
 - The jailbreak's untether, sshd, Wi-Fi, configd, lockdownd, powerd, notifyd, syslogd,
-  keybagd, mDNSResponder and ptpd (USB) are never disabled; `scripts/test` and `ipad-boot` refuse
+  keybagd and mDNSResponder are never disabled, and ptpd only gives its USB interface to fastboot; `scripts/test` and `ipad-boot` refuse
   them in the disable list.
 - Services are disabled through launchd's overrides database (`launchctl unload -w`), never
   by moving Apple's plists.

@@ -83,6 +83,8 @@ def main(argv):
         ("./Library/LaunchDaemons/local.ipad-bootloader.plist", 0o644, read(device / "local.ipad-bootloader.plist")),
         ("./Library/LaunchDaemons/local.ipad-bootloader.console.plist", 0o644,
          read(device / "local.ipad-bootloader.console.plist")),
+        ("./Library/LaunchDaemons/local.ipad-bootloader.fastboot.plist", 0o644,
+         read(device / "local.ipad-bootloader.fastboot.plist")),
         ("./etc/", 0o755, None),
         ("./etc/ipad-bootloader.conf", 0o644, read(device / "ipad-bootloader.conf")),
         ("./usr/", 0o755, None),
@@ -102,6 +104,7 @@ def main(argv):
         ("./usr/share/", 0o755, None),
         ("./usr/share/ipad-bootloader/", 0o755, None),
         ("./usr/share/ipad-bootloader/disable.list", 0o644, read(device / "disable.list")),
+        ("./usr/share/ipad-bootloader/VERSION", 0o644, version.encode() + b"\n"),
         ("./usr/share/ipad-bootloader/COPYING", 0o644, read(ROOT / "LICENSE")),
     ]
     fields = dict(package=dev.package, name=dev.name, model=dev.model, ios=dev.ios, build=dev.build, version=version)

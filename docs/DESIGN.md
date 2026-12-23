@@ -7,6 +7,7 @@
 | `/usr/libexec/ipad-boot`, `/usr/bin/ipad-boot` (link) | `common/ipad-boot.c`, `common/bootlogic.c` | daemon, console and CLI |
 | `/Library/LaunchDaemons/local.ipad-bootloader.plist` | `devices/ipad1_1/` | `ipad-boot daemon` once at boot (RunAtLoad, not KeepAlive) |
 | `/Library/LaunchDaemons/local.ipad-bootloader.console.plist` | `devices/ipad1_1/` | `ipad-boot console`, KeepAlive, throttled to 10 s |
+| `/Library/LaunchDaemons/local.ipad-bootloader.fastboot.plist` | `devices/ipad1_1/` | `ipad-boot fastboot`, KeepAlive; Disabled until `ipad-boot enable` |
 | `/etc/ipad-bootloader.conf` | `devices/ipad1_1/ipad-bootloader.conf` | configuration (conffile) |
 | `/usr/share/ipad-bootloader/disable.list` | `devices/ipad1_1/disable.list` |
 | `/usr/libexec/ipad-bootloader-helper` | `ios/launcher/` | finds the ext4 systems, checks and stages a payload, runs the loader |
@@ -164,16 +165,42 @@ the partition's name to be typed, restarts the iPad and checks the result.
 
 ## Fastboot
 
-`scripts/ipad-fastboot` is a fastboot-over-TCP server on the computer (`host/ipadkit/fastboot.py`),
-bound to 127.0.0.1, which it points the standard `fastboot` program at. It carries each command
-out with an `ipad-boot` command over SSH on the cable; the iPad has no fastboot service of its
-own. iOS keeps the USB device side to itself, so the iPad never appears as a fastboot device.
+`ipad-boot fastboot` (`local.ipad-bootloader.fastboot`, kept alive) is a fastboot device in iOS.
+iOS 5 lets a program provide one USB function of its configurations, "PTP": the program sets the
+interface's class, creates its endpoints and moves the data (`ios/lib/usb_function.c`). ptpd does
+so for photo import; here the interface is fastboot's (ff/42/03). USB comes up only when every
+function of a configuration is registered, so one of the two must always run. When the interface
+cannot be set up, or the program ended three times doing it, it starts ptpd instead and SSH over
+the cable still works. `ipad-boot enable` hands the interface over, `disable` gives it back.
+
+- A third endpoint, unused, keeps usbmuxd off the interface: it takes any vendor-specific
+  interface with two endpoints for its own.
+- The kernel keeps the registration until iOS restarts, so stopping the program does not
+  disconnect USB, and a new one takes over.
+- Photo software on the computer probes the iPad with PTP packets. They are answered with FAIL,
+  and neither they nor `getvar` stop the countdown.
+
+The daemon keeps bootloader mode in one of two forms. As a shell, SSH is on. In fastboot mode
+`/var/run/ipad-boot.nossh` makes sshd's wrapper (one line added by postinst) turn new connections
+away; the daemon removes it at each start. Unloading sshd's job instead cannot be undone before a
+restart: launchd keeps port 22. A one-shot "bootloader"
+request and fastboot commands other than `getvar` and the informational `oem` ones enter it;
+`ipad-boot shell`, ipad-hold, or fastboot leaving USB end it, so that one of the two always works.
+The programs meet in two files: `/var/run/ipad-boot.stop` (what was asked) and
+`/var/run/ipad-boot.fastboot` (what fastboot does now).
+
+`common/fastboot.c` is the protocol and knows neither USB nor iOS: the host tests run it behind
+TCP with the standard `fastboot` program. Each command runs the `ipad-boot` command of its
+purpose. A download is kept in memory, at most 32 MiB; fastboot sends a larger image in sparse
+pieces, each written by its own `flash` (`ios/launcher/image.c`).
+
+The helper writes a partition only on the supported flash, when it comes after System and Data,
+is not mounted, and has the size iOS runs with (a table change waiting for a restart is refused).
+A sparse image that would not fit is refused before anything is written.
 
 `boot` accepts a payload.bin, a zImage with its device tree appended, or either in an Android
-boot image (header 0 to 2; its RAM disk becomes the initramfs), makes the payload on the
-computer, checks its digest on the iPad and runs `ipad-boot ram`. That stages the file as a
-system's own payload is staged and starts the same loader; it changes neither the failure count
-nor the system started last.
+boot image (header 0 to 2; its RAM disk becomes the initramfs). It makes the payload on the iPad
+and runs `ipad-boot ram`, which changes neither the failure count nor the system started last.
 
 ## Decision order
 
@@ -213,8 +240,8 @@ time from the bootloader at boot (iTunes Store and iCloud, media sync, app
 installs, software updates, Internet sharing, backup, crash reports, the daily
 job), and 31 more that iOS launches by itself (accounts, profiles, time,
 printing, the accessory arbitrators). Jobs that only start on demand stay
-enabled. ptpd stays too: every USB configuration of iOS has its interface, and
-without it the iPad never appears on USB. What also stays: launchd, the Absinthe
+enabled. ptpd is not in the list: fastboot takes its USB interface (Fastboot, above).
+What stays: launchd, the Absinthe
 untether, wifid, wifiFirmwareLoader, configd, notifyd, syslogd, powerd,
 mDNSResponder, fseventsd, fairplayd, UserEventAgent, lockdownd, keybagd and
 sshd. `label_protected()` refuses those names in the list at run time, and

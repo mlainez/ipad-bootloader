@@ -51,6 +51,15 @@ void screen_countdown(const struct canvas *c, unsigned ms, unsigned total);
 void screen_autoboot_line(char line[32], unsigned ms, unsigned total);
 /* Autoboot stopped: why (a short label), and how to reach iOS. */
 void screen_bootloader(const struct canvas *c, const char *reason);
+/* Fastboot: iOS stays up and a computer drives it over USB. REASON as above; ACTIVITY what goes
+ * on now, or 0 when it waits; the partitions, at most SCREEN_FASTBOOT_ROWS shown. */
+#define SCREEN_FASTBOOT_ROWS 6
+struct partition_row {
+    char name[40], size[16];
+    int writable; /* flash and erase take it */
+};
+void screen_fastboot(const struct canvas *c, const char *reason, const char *activity, const struct partition_row *rows,
+                     unsigned n);
 /* Linux is being booted. */
 void screen_starting(const struct canvas *c);
 

@@ -53,13 +53,14 @@ stub libSystem /usr/lib/libSystem.B.dylib _read _write _open _close _fsync _unli
     _fork _waitpid _pipe _dup2 _setsid _execve _ioctl _fcntl _sleep _sync __exit _exit _time _gmtime_r _snprintf \
     _vsnprintf _strcmp _memcpy _memset ___error _socket _bind _listen _accept _setsockopt _poll _gettimeofday \
     _malloc _free _pread _pwrite _fsctl _sysctlbyname _printf _memcmp _arc4random_buf _CC_SHA256 _setgid _setuid \
-    _getuid _signal _kill _puts _fflush _strtoul _atoi _arc4random _mach_task_self_ _task_for_pid _vm_allocate \
+    _getuid _getfsstat _dlopen _dlsym _signal _kill _puts _fflush _strtoul _atoi _arc4random _mach_task_self_ _task_for_pid _vm_allocate \
     _vm_deallocate _vm_read_overwrite _vm_read _vm_write _vm_region_recurse_64 _mlock _munlock _openlog _syslog \
     dyld_stub_binder
 stub IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit _IOServiceMatching \
     _IOServiceGetMatchingService _IORegistryEntrySetCFProperty _IOObjectRelease _IOHIDEventSystemCreate \
     _IORegistryEntryCreateCFProperties _IOPMSchedulePowerEvent _IOPMFindPowerManagement _IOPMSleepSystem \
-    _IOServiceOpen _IOServiceClose _IOConnectCallStructMethod \
+    _IOServiceOpen _IOServiceClose _IOConnectCallStructMethod _IOConnectCallScalarMethod _IOServiceGetMatchingServices \
+    _IOIteratorNext _IORegistryEntryCreateCFProperty \
     _IOHIDEventSystemOpen _IOHIDEventSystemSetProperty _IOHIDEventGetType _IOHIDEventGetIntegerValue _IOHIDEventGetFloatValue \
     _IOHIDEventGetChildren
 stub CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation _CFStringCreateWithCString \
@@ -73,7 +74,8 @@ stub IOSurface /System/Library/PrivateFrameworks/IOSurface.framework/IOSurface _
     _IOSurfaceGetBaseAddress _IOSurfaceGetBytesPerRow _IOSurfaceGetWidth _IOSurfaceGetHeight _IOSurfaceGetPixelFormat
 
 clang "${target[@]}" -c ios/lib/start.s -o "$b/start.o"
-for source in common/bootlogic.c common/ipad-boot.c common/screen.c common/fonts.c ios/lib/ioreg_text.c \
+for source in common/bootlogic.c common/ipad-boot.c common/fastboot.c common/screen.c common/fonts.c ios/lib/ioreg_text.c \
+    ios/lib/usb_function.c \
     ios/ioreg/ipad-ioreg.c ios/lib/flash_check.c ios/partition/gpt_plan.c ios/partition/ipad-partition.c; do
     "${cc[@]}" -c "$source" -o "$b/$(basename "$source" .c).o"
 done
@@ -111,7 +113,7 @@ for object in "$b"/*.o; do
     fi
 done
 libs=("$b/libSystem.dylib" "$b/IOKit.dylib" "$b/CoreFoundation.dylib")
-link -pie -e start "$b/start.o" "$b/bootlogic.o" "$b/ipad-boot.o" "$b/screen.o" "$b/fonts.o" "${libs[@]}" \
+link -pie -e start "$b/start.o" "$b/bootlogic.o" "$b/ipad-boot.o" "$b/fastboot.o" "$b/usb_function.o" "$b/ioreg_text.o" "$b/screen.o" "$b/fonts.o" "${libs[@]}" \
     "$b/IOMobileFramebuffer.dylib" "$b/IOSurface.dylib" -o "$out/ipad-boot"
 ldid -S "$out/ipad-boot"
 link -pie -e start "$b/start.o" "$b/ioreg_text.o" "$b/ipad-ioreg.o" "${libs[@]}" -o "$out/ipad-ioreg"
@@ -119,7 +121,7 @@ ldid -S "$out/ipad-ioreg"
 link -pie -e start "$b/start.o" "$b/ioreg_text.o" "$b/flash_check.o" "$b/gpt_plan.o" "$b/ipad-partition.o" \
     "${libs[@]}" -o "$out/ipad-partition"
 ldid -S "$out/ipad-partition"
-link -pie -e start "$b/start.o" "$b/helper.o" "$b/ioreg_text.o" "$b/flash_check.o" "$b/gpt_plan.o" "${libs[@]}" \
+link -pie -e start "$b/start.o" "$b/bootlogic.o" "$b/helper.o" "$b/ioreg_text.o" "$b/flash_check.o" "$b/gpt_plan.o" "${libs[@]}" \
     -o "$out/ipad-bootloader-helper"
 ldid -S "$out/ipad-bootloader-helper"
 scripts/sources-digest "$device" > "$out/SOURCES"

@@ -75,6 +75,8 @@ static void test_state(void)
 static void test_decimal(void)
 {
     char d[24];
+    CHECK(name_match("Nerves", "Nerves") == 2 && name_match("nerves", "Nerves") == 1 && name_match("NERVES", "Nerves") == 1);
+    CHECK(!name_match("Nerve", "Nerves") && !name_match("Nerves2", "Nerves") && !name_match("", "Nerves") && !name_match("Nerves", ""));
     CHECK(decimal(0, d) == 1 && !strcmp(d, "0"));
     CHECK(decimal(7, d) == 1 && !strcmp(d, "7"));
     CHECK(decimal(10, d) == 2 && !strcmp(d, "10"));
