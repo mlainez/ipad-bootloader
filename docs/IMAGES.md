@@ -34,7 +34,9 @@ it over USB.
   is up to the system (its command line, its initramfs).
 - **Optional: `/boot/next`,** one line Linux writes before rebooting, read once by the
   bootloader at the next start: `bootloader TOKEN` keeps iOS up (reboot to the bootloader),
-  `poweroff TOKEN` powers the iPad off from iOS. TOKEN is new each time (iOS cannot write
+  `poweroff TOKEN` powers the iPad off from iOS, `ok TOKEN` starts Linux again and tells the
+  bootloader that this restart is deliberate. Without it, three starts in a row that are back
+  in iOS within 180 s count as failed, and iOS stays up. TOKEN is new each time (iOS cannot write
   the ext4, so the bootloader remembers the last token instead of deleting the file).
 
 What happens at boot:

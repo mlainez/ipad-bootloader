@@ -92,7 +92,8 @@ Stopping in iOS:
 - **`scripts/ipad-hold`** on a computer connected by USB, run before power-on: it waits for
   the countdown and stops it. It works only over the cable, never over Wi-Fi;
 - **three quick returns** from Linux in a row (sooner than 3 minutes): iOS stays up instead of
-  looping; `ipad-boot reset` clears the count;
+  looping, unless Linux says it restarted on purpose (docs/IMAGES.md); `ipad-boot reset`
+  clears the count;
 - **from Linux**, a reboot with a `bootloader` request in `/boot/next` (docs/IMAGES.md).
 
 In iOS:

@@ -55,8 +55,8 @@ then `sync()`: the helper puts iOS to sleep right after.
 At each boot, a pending `last_start` is evaluated and cleared: iOS back less
 than `min_uptime` seconds later (or earlier than it: the clock went back)
 counts one failure; later resets the count. A start whose helper returns an
-error also counts one, at once. A request for bootloader mode resets the
-count: Linux ran to ask for it. `ipad-boot boot` and `ipad-boot reset` set
+error also counts one, at once. Any request resets the count: Linux ran to
+leave it. `ipad-boot boot` and `ipad-boot reset` set
 it to 0.
 
 ## One-shot requests ("reboot to bootloader")
@@ -70,6 +70,7 @@ reads the first line of its standard output:
 | empty | no request |
 | `bootloader` | bootloader mode, once (the helper clears the request) |
 | `poweroff` | iOS shuts down (`/sbin/halt`), once; a TOKEN may follow, as for `bootloader` |
+| `ok` | Linux ran and restarted on purpose: starts as without a request, but the last start is not counted as failed; a TOKEN may follow |
 | `bootloader TOKEN` | bootloader mode once per TOKEN ([A-Za-z0-9._-], at most 64): for a request iOS cannot clear, such as a file on Linux's ext4 |
 | anything else | logged, ignored |
 

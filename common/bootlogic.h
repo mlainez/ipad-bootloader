@@ -38,6 +38,7 @@ enum request {
     REQUEST_NONE,              /* empty output */
     REQUEST_BOOTLOADER,        /* stay in bootloader mode once */
     REQUEST_POWEROFF,          /* power the iPad off, once */
+    REQUEST_OK,                /* Linux ran and restarted on purpose; start it again */
     REQUEST_REPLAYED,          /* a token that was already used */
     REQUEST_UNKNOWN,           /* anything else; ignored */
 };
@@ -68,8 +69,8 @@ size_t text_set(const char *text, size_t n, const char *key, const char *value, 
  * it. */
 void state_evaluate(struct state *s, const struct config *c, long long now);
 
-/* The first line of the helper's "request" output: "bootloader" or
- * "poweroff", alone or followed by a token. A token that differs from
+/* The first line of the helper's "request" output: "bootloader",
+ * "poweroff" or "ok", alone or followed by a token. A token that differs from
  * used_token is recorded there. A request comes from a Linux that ran, so it
  * also resets the failure count. */
 enum request request_parse(struct state *s, const char *text, size_t n);

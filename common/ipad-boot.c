@@ -672,9 +672,6 @@ static int daemon_run(void)
     load_state(&s);
     failures = s.failures;
     state_evaluate(&s, &c, (long long)time(0));
-    if (s.failures > failures)
-        note("daemon: iOS is back less than %u s after the last automatic start: %u failed in a row", c.min_uptime,
-             s.failures);
     unsigned last = last_system();
     /* the helper's request, then each installed launcher's, until one has a request */
     const char *askers[1 + sizeof(launchers) / sizeof(launchers[0])];
@@ -704,8 +701,13 @@ static int daemon_run(void)
                 note("daemon: one-shot request for bootloader mode");
             else if (request == REQUEST_POWEROFF)
                 note("daemon: one-shot request to power off");
+            else if (request == REQUEST_OK)
+                note("daemon: Linux ran and restarted on purpose; no failed start is counted");
         }
     }
+    if (s.failures > failures)
+        note("daemon: iOS is back less than %u s after the last automatic start: %u failed in a row", c.min_uptime,
+             s.failures);
     save_state(&s);
     mark("requests read");
     mode = decide(&c, &s, request, &reason);

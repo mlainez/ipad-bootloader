@@ -180,6 +180,17 @@ static void test_requests(void)
     CHECK(ask(&s, "poweroff 7q\n") == REQUEST_POWEROFF && !strcmp(s.used_token, "7q"));
     CHECK(ask(&s, "poweroff 7q\n") == REQUEST_REPLAYED);
     CHECK(ask(&s, "poweroffx\n") == REQUEST_UNKNOWN && ask(&s, "power\n") == REQUEST_UNKNOWN);
+    /* A deliberate restart: a quick return to iOS is not a failed start. */
+    s = state("failures=2\nlast_start=1000000\n");
+    struct config c = conf("enabled=yes\nhelper=/h\n");
+    const char *why;
+    state_evaluate(&s, &c, 1000100);
+    CHECK(s.failures == 3 && ask(&s, "ok\n") == REQUEST_OK && s.failures == 0);
+    CHECK(decide(&c, &s, REQUEST_OK, &why) == MODE_WINDOW);
+    CHECK(ask(&s, "ok 7r\n") == REQUEST_OK && !strcmp(s.used_token, "7r"));
+    s.failures = 3;
+    CHECK(ask(&s, "ok 7r\n") == REQUEST_REPLAYED && s.failures == 3);
+    CHECK(ask(&s, "okay\n") == REQUEST_UNKNOWN && s.failures == 3);
 }
 
 static void test_decide(void)

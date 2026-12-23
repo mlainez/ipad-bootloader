@@ -268,7 +268,7 @@ enum request request_parse(struct state *s, const char *text, size_t n)
         const char *word;
         size_t w;
         enum request r;
-    } words[] = {{"bootloader", 10, REQUEST_BOOTLOADER}, {"poweroff", 8, REQUEST_POWEROFF}};
+    } words[] = {{"bootloader", 10, REQUEST_BOOTLOADER}, {"poweroff", 8, REQUEST_POWEROFF}, {"ok", 2, REQUEST_OK}};
     size_t end = 0, start = 0, w = 0;
     enum request r = REQUEST_UNKNOWN;
     while (end < n && text[end] != '\n')
