@@ -239,7 +239,8 @@ static void test_guard(void)
     const char *never[] = {"com.apple.absinthed.K48", "jb", "com.openssh.sshd", "com.apple.wifid",
                            "com.apple.wifiFirmwareLoader", "com.apple.configd", "com.apple.mobile.lockdown",
                            "com.apple.powerd", "com.apple.notifyd", "com.apple.syslogd", "com.apple.keybagd",
-                           "com.apple.mDNSResponder", "COM.APPLE.MDNSRESPONDER", "", "local.ipad-bootloader.console"};
+                           "com.apple.mDNSResponder", "COM.APPLE.MDNSRESPONDER", "", "local.ipad-bootloader.console",
+                           "com.apple.usbptpd"};
     for (size_t i = 0; i < sizeof(never) / sizeof(never[0]); i++)
         CHECK(label_protected(never[i]));
     CHECK(!label_protected("com.apple.SpringBoard") && !label_protected("com.apple.iapd"));
@@ -249,7 +250,8 @@ static void test_list_file(const char *path)
 {
     /* Independent of label_protected: the services the plan requires. */
     static const char *const forbidden[] = {"absinthe", "jb", "sshd", "wifid", "wifiFirmwareLoader", "configd",
-                                            "lockdown", "powerd", "notifyd", "syslogd", "keybagd", "mDNSResponder"};
+                                            "lockdown", "powerd", "notifyd", "syslogd", "keybagd", "mDNSResponder",
+                                            "ptpd"};
     char text[TEXT_MAX], label[TOKEN_MAX + 1];
     size_t n, at = 0, count = 0;
     int springboard = 0, iapd = 0;

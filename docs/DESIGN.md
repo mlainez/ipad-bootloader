@@ -194,7 +194,10 @@ CommCenter and CommCenterClassic, mediaserverd, mediaremoted, locationd,
 imagent, apsd, iapd and aggregated, and thirteen jobs that only take processor
 time from the bootloader at boot (iTunes Store and iCloud, media sync, app
 installs, software updates, Internet sharing, backup, crash reports, the daily
-job). What stays: launchd, the Absinthe
+job), and 31 more that iOS launches by itself (accounts, profiles, time,
+printing, the accessory arbitrators). Jobs that only start on demand stay
+enabled. ptpd stays too: every USB configuration of iOS has its interface, and
+without it the iPad never appears on USB. What also stays: launchd, the Absinthe
 untether, wifid, wifiFirmwareLoader, configd, notifyd, syslogd, powerd,
 mDNSResponder, fseventsd, fairplayd, UserEventAgent, lockdownd, keybagd and
 sshd. `label_protected()` refuses those names in the list at run time, and

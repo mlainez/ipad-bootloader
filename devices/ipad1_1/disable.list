@@ -34,3 +34,37 @@ com.apple.DumpPanic
 com.apple.daily
 com.apple.mediastream.mstreamd
 com.apple.backupd
+# Everything else iOS launches by itself (at boot, on a timer or on an event)
+# that neither the bootloader nor SSH, USB or Wi-Fi needs. Jobs that only
+# start on demand are left alone: nothing asks for them.
+com.apple.AOSNotification
+com.apple.assistivetouchd
+com.apple.calaccessd
+com.apple.cfnetwork.cfnetworkagent
+com.apple.coreservices.appleid.authentication
+com.apple.CrashHousekeeping
+com.apple.dataaccess.dataaccessd
+com.apple.geod
+com.apple.gmmd
+com.apple.hpfd.mobile
+com.apple.librariand
+com.apple.managedconfiguration.mdmd
+com.apple.managedconfiguration.profiled
+com.apple.mobile.accessory_device_arbitrator
+com.apple.mobile.audio_device_arbitrator
+com.apple.mobile.deleted
+com.apple.mobile.lockbot
+com.apple.mobile.profile_janitor
+com.apple.mobile.ptp_device_arbitrator
+com.apple.mobile.storage_mounter
+com.apple.mobile.usb_device_arbitrator
+com.apple.mobile.vendor_device_arbitrator
+com.apple.mtmergeprops
+com.apple.networkd
+com.apple.powerlog
+com.apple.printd
+com.apple.sharktrace
+com.apple.syncdefaultsd
+com.apple.timed
+com.apple.ubd
+ftp-proxy

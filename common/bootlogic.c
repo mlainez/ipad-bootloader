@@ -4,6 +4,7 @@
 static const char *const protected_labels[] = {
     "absinthe", "jb", "sshd", "openssh", "wifid", "wifiFirmwareLoader", "configd", "lockdown", "powerd",
     "notifyd", "syslogd", "keybagd", "mDNSResponder", "launchd", "fairplayd", "fseventsd", "UserEventAgent",
+    "ptpd", /* every USB configuration has its interface: without it iOS never appears on USB */
     "ipad-bootloader",
 };
 

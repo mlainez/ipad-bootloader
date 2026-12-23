@@ -194,7 +194,7 @@ Adding a device: [devices/README.md](devices/README.md).
 ## Safety
 
 - The jailbreak's untether, sshd, Wi-Fi, configd, lockdownd, powerd, notifyd, syslogd,
-  keybagd and mDNSResponder are never disabled; `scripts/test` and `ipad-boot` itself refuse
+  keybagd, mDNSResponder and ptpd (USB) are never disabled; `scripts/test` and `ipad-boot` refuse
   them in the disable list.
 - Services are disabled through launchd's overrides database (`launchctl unload -w`), never
   by moving Apple's plists.
