@@ -18,6 +18,14 @@
  *                                       TOKEN"); nothing when there is none. iOS
  *                                       cannot write the ext4, so the bootloader
  *                                       remembers the TOKEN.
+ *   ipad-bootloader-helper ram FILE     start the payload FILE (an iOS path) once, from RAM:
+ *                                       no partition is needed, read or changed
+ *   ipad-bootloader-helper partitions   every partition: "partition N NAME BYTES"
+ *                                       (tab-separated)
+ *   ipad-bootloader-helper dump PARTITION [OFFSET BYTES]
+ *                                       a partition (its number or name), or whole 4096-byte
+ *                                       blocks of it, to standard output; errors go to
+ *                                       standard error
  *
  * Without N: the partition named Linux when it holds a system to start, else the
  * first partition that does.
@@ -141,12 +149,22 @@ static unsigned partitions(void)
 	return ok ? gpt_names(header, entries, &table) : 0;
 }
 
+/* a payload into EXT4_PAYLOAD, where the loader reads it; 0 when it is written */
+static int stage(const unsigned char *p, unsigned long len)
+{
+	int out = open(EXT4_PAYLOAD, 0x0001 | 0x0200 | 0x0400, 0600);	/* O_WRONLY|O_CREAT|O_TRUNC */
+	int ok = out >= 0 && write(out, p, len) == (long)len;
+	if (out >= 0)
+		close(out);
+	return ok ? 0 : -1;
+}
+
 enum status { NOT_EXT, OK, EMPTY, BAD, UNREADABLE };
 static const char *const status_name[] = {"other", "ok", "empty", "bad", "unreadable"};
 
-/* What partition N (from 1) holds, with why when it is not a system to start; with STAGE,
+/* What partition N (from 1) holds, with why when it is not a system to start; with STAGING,
  * an OK payload is also copied to EXT4_PAYLOAD (BAD when that fails). */
-static enum status probe(unsigned n, int stage, struct ext4 *fs, const char **why)
+static enum status probe(unsigned n, int staging, struct ext4 *fs, const char **why)
 {
 	char path[32];
 	unsigned long long len = 0;
@@ -183,14 +201,8 @@ static enum status probe(unsigned n, int stage, struct ext4 *fs, const char **wh
 		*why = "/boot/payload.bin";
 		st = OK;
 	}
-	if (st == OK && stage) {
-		int out = open(EXT4_PAYLOAD, 0x0001 | 0x0200 | 0x0400, 0600);	/* O_WRONLY|O_CREAT|O_TRUNC */
-		int ok = out >= 0 && write(out, p, (unsigned long)len) == (long)len;
-		if (out >= 0)
-			close(out);
-		if (!ok)
-			*why = "could not write " EXT4_PAYLOAD, st = BAD;
-	}
+	if (st == OK && staging && stage(p, (unsigned long)len))
+		*why = "could not write " EXT4_PAYLOAD, st = BAD;
 	free(p);
 	return st;
 }
@@ -303,6 +315,115 @@ static void ext4_request(unsigned n)
 		say(line);
 }
 
+/* the payload in the file PATH, staged: 0 when it looks like a payload */
+static int stage_file(const char *path)
+{
+	unsigned char *p = malloc(PAYLOAD_MAX + 1);
+	unsigned long n = 0;
+	long r = -1;
+	int fd = open(path, 0), st = -1;
+	while (fd >= 0 && p && n <= PAYLOAD_MAX && (r = read(fd, p + n, PAYLOAD_MAX + 1 - n)) > 0)
+		n += (unsigned long)r;
+	if (fd >= 0)
+		close(fd);
+	if (fd < 0 || !p || r < 0)
+		say("the payload file does not read");
+	else if (n > PAYLOAD_MAX)
+		say("the payload is larger than 8 MiB");
+	else if (!payload_ok(p, n))
+		say("the file is not a payload (trampoline and zImage; scripts/make-payload makes one)");
+	else if (stage(p, n))
+		say("could not write " EXT4_PAYLOAD);
+	else
+		st = 0;
+	free(p);
+	return st;
+}
+
+/* a decimal number up to 2^48; -1 when S is anything else */
+static long long number(const char *s)
+{
+	long long v = 0;
+	if (!*s)
+		return -1;
+	for (; *s; s++) {
+		if (*s < '0' || *s > '9' || v >> 48)
+			return -1;
+		v = v * 10 + (*s - '0');
+	}
+	return v;
+}
+
+static void complain(const char *s)
+{
+	write(2, s, length(s));
+	write(2, "\n", 1);
+}
+
+static long long partition_bytes(unsigned i)
+{
+	return (long long)(table.entry[i].last - table.entry[i].first + 1) * GPT_SECTOR;
+}
+
+static int list_partitions(void)
+{
+	char line[128];
+	unsigned count = partitions();
+	for (unsigned i = 0; i < count; i++) {
+		snprintf(line, sizeof(line), "partition\t%u\t%s\t%lld\n", i + 1, table.entry[i].name, partition_bytes(i));
+		write(1, line, length(line));
+	}
+	if (!count)
+		complain("the partition table does not read");
+	return count ? 0 : 78;
+}
+
+/* BYTES from OFFSET of the partition NAME (or its number) to standard output */
+static int dump(const char *name, const char *offset, const char *bytes)
+{
+	enum { PIECE = 1 << 20 };
+	char path[32];
+	unsigned i, count = partitions();
+	long long n = number(name), at = offset ? number(offset) : 0, left;
+	unsigned char *p = malloc(PIECE);
+	int fd;
+	for (i = 0; i < count; i++)
+		if (n == (long long)i + 1 || !strcmp(table.entry[i].name, name))
+			break;
+	if (i == count || !p) {
+		complain("there is no such partition");
+		return 78;
+	}
+	left = bytes ? number(bytes) : partition_bytes(i);
+	if (at < 0 || left <= 0 || (at | left) & (GPT_SECTOR - 1) || at + left > partition_bytes(i)) {
+		complain("OFFSET and BYTES must be whole 4096-byte blocks inside the partition");
+		return 64;
+	}
+	snprintf(path, sizeof(path), DISK "s%u", i + 1);
+	fd = open(path, 0);
+	if (fd < 0 || lseek(fd, at, 0) != at) {
+		complain("the partition does not open");
+		return 78;
+	}
+	while (left > 0) {
+		long want = left < PIECE ? (long)left : PIECE, got = read(fd, p, (unsigned long)want), done = 0;
+		if (got <= 0) {
+			complain("the partition does not read to its end");
+			return 74;
+		}
+		while (done < got) {
+			long w = write(1, p + done, (unsigned long)(got - done));
+			if (w <= 0)
+				return 74;
+			done += w;
+		}
+		left -= got;
+	}
+	close(fd);
+	free(p);
+	return 0;
+}
+
 static int verify(void)
 {
 	char model[32] = {0}, build[32] = {0};
@@ -359,7 +480,9 @@ int main(int argc, char **argv)
 	unsigned n;
 	const char *cmd = argc >= 2 ? argv[1] : "";
 	int takes_n = !strcmp(cmd, "check") || !strcmp(cmd, "boot") || !strcmp(cmd, "request");
-	if (!(argc == 2 && (takes_n || !strcmp(cmd, "flash") || !strcmp(cmd, "systems"))) && !(argc == 3 && takes_n))
+	int ram = !strcmp(cmd, "ram"), dumps = !strcmp(cmd, "dump"), lists = !strcmp(cmd, "partitions");
+	if (!(argc == 2 && (takes_n || lists || !strcmp(cmd, "flash") || !strcmp(cmd, "systems"))) &&
+	    !(argc == 3 && (takes_n || ram || dumps)) && !(argc == 5 && dumps))
 		return 64;
 	openlog("ipad-bootloader-helper", LOG_PID, LOG_DAEMON);
 	if (!strcmp(cmd, "flash")) {
@@ -376,11 +499,15 @@ int main(int argc, char **argv)
 		say("The boot files or the device identity failed verification.");
 		return 70 + err;
 	}
+	if (lists)
+		return list_partitions();
+	if (dumps)
+		return dump(argv[2], argc == 5 ? argv[3] : 0, argc == 5 ? argv[4] : 0);
 	if (!flash_supported())
 		return 77;
 	if (!strcmp(cmd, "systems"))
 		return systems() ? 0 : 78;
-	n = choose(argc == 3 ? argv[2] : 0);
+	n = ram ? 0 : choose(argc == 3 ? argv[2] : 0);
 	if (!strcmp(cmd, "request")) {
 		if (n)
 			ext4_request(n);
@@ -388,7 +515,7 @@ int main(int argc, char **argv)
 	}
 	/* the payload, read into EXT4_PAYLOAD before anything detaches: without one, Linux does
 	 * not start and the caller hears it */
-	if (!n || stage_payload(n))
+	if (ram ? stage_file(argv[2]) : !n || stage_payload(n))
 		return 78;
 	if (!strcmp(cmd, "check")) {
 		say("Boot files, device and Linux payload verified.");

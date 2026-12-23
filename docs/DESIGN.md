@@ -74,6 +74,9 @@ reads the first line of its standard output:
 | `bootloader TOKEN` | bootloader mode once per TOKEN ([A-Za-z0-9._-], at most 64): for a request iOS cannot clear, such as a file on Linux's ext4 |
 | anything else | logged, ignored |
 
+`ipad-boot reboot bootloader` leaves the same line in `/var/db/ipad-bootloader/next`, which the
+daemon reads and deletes before it asks the helper.
+
 A TOKEN equal to `used_token` is ignored; a new one is recorded there. Exit
 status 64 (the launchers' "unknown command") means the helper has no
 requests; any other non-zero status is logged and ignored.
@@ -158,6 +161,19 @@ The computer side (`host/ipadkit/parts.py`, `./partition`, the installer's
 step 4) saves the table sectors and the first 64 KiB of `/dev/rdisk0` before
 each write, refuses to remove a partition that is mounted or open, asks for
 the partition's name to be typed, restarts the iPad and checks the result.
+
+## Fastboot
+
+`scripts/ipad-fastboot` is a fastboot-over-TCP server on the computer (`host/ipadkit/fastboot.py`),
+bound to 127.0.0.1, which it points the standard `fastboot` program at. It carries each command
+out with an `ipad-boot` command over SSH on the cable; the iPad has no fastboot service of its
+own. iOS keeps the USB device side to itself, so the iPad never appears as a fastboot device.
+
+`boot` accepts a payload.bin, a zImage with its device tree appended, or either in an Android
+boot image (header 0 to 2; its RAM disk becomes the initramfs), makes the payload on the
+computer, checks its digest on the iPad and runs `ipad-boot ram`. That stages the file as a
+system's own payload is staged and starts the same loader; it changes neither the failure count
+nor the system started last.
 
 ## Decision order
 

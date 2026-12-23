@@ -104,6 +104,7 @@ scripts/ipad-log                   # the end of the bootloader's logs and its st
 scripts/ipad-ssh ipad-boot status  # configuration, state, why iOS is up
 scripts/ipad-ssh ipad-boot systems # the systems it finds: partition, status, label
 scripts/ipad-ssh ipad-boot boot 4  # start the system in partition 4 now
+scripts/ipad-ssh ipad-boot reboot bootloader   # restart iOS and stay in it once
 ```
 
 The bootloader also logs to syslog (`idevicesyslog` shows it on a paired computer). The dock
@@ -113,6 +114,28 @@ is up in bootloader mode.
 `ipad-boot disable` brings the home screen back now and from the next restart;
 `ipad-boot enable` turns bootloader mode on again. Removing the package
 (`dpkg -r local.ipad-bootloader.ipad1`) does the same as disable.
+
+## Kernels from RAM, and fastboot
+
+With the iPad held in iOS, `scripts/ipad-fastboot` runs the standard `fastboot` program on it:
+
+```sh
+scripts/ipad-fastboot boot payload.bin               # start it from RAM, once
+scripts/ipad-fastboot boot zImage-dtb initramfs.gz   # a zImage with its device tree appended
+scripts/ipad-fastboot fetch Nerves nerves.img        # a partition into a file
+scripts/ipad-fastboot getvar all
+scripts/ipad-fastboot reboot [bootloader]            # bootloader: stay in iOS once
+scripts/ipad-fastboot continue                       # start the installed Linux
+scripts/ipad-fastboot oem systems|partitions|status|poweroff
+```
+
+The bootloader writes no partition for `boot`, and the next restart starts the installed system
+again. The kernel, its device tree and the initramfs take at most 8 MiB together. What the
+kernel itself does to the flash is up to it: test with a system that runs from its initramfs.
+Each command runs an `ipad-boot` command on the iPad (`ram`, `dump`, `partitions`, `reboot`,
+`boot`), which work over `scripts/ipad-ssh` too. `flash` and `erase` are refused: `./flash`
+writes systems, with its checks. A partition iOS has mounted (System, Data) changes while it is
+read, so its image may not be consistent.
 
 ## Partitions
 
@@ -183,7 +206,7 @@ toolchain.
 | Path | |
 |---|---|
 | `install`, `partition`, `flash` | the computer-side tools |
-| `host/ipadkit/` | their Python package: steps, the device descriptions, usbmux, SSH |
+| `host/ipadkit/` | their Python package: steps, the device descriptions, usbmux, SSH, the fastboot server |
 | `common/` | `ipad-boot`: daemon, screens, touch, CLI; the boot decisions |
 | `ios/launcher/` | the helper: finds ext4 systems, checks and stages payloads |
 | `ios/partition/` | `ipad-partition` and its table planner, with host tests |

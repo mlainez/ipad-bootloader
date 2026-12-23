@@ -14,6 +14,8 @@ san=(-std=gnu11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined)
 cc "${san[@]}" -Icommon common/test/test_screen.c common/screen.c common/fonts.c -o "$out/test_screen"
 "$out/test_screen"
 python3 -I host/tests/test_ipadkit.py -q >/dev/null 2>&1 || { python3 -I host/tests/test_ipadkit.py; exit 1; }
+python3 -I host/tests/test_fastboot.py -q >/dev/null 2>&1 || { python3 -I host/tests/test_fastboot.py; exit 1; }
+echo "fastboot: the server answers $(command -v fastboot >/dev/null && echo "the fastboot program" || echo "(program tests skipped: no fastboot)") as specified"
 echo "ipadkit: the GPT parser, the flash check and the device descriptions behave as specified"
 ios/launcher/test/run.sh | tail -n 1
 cc "${san[@]}" ios/partition/test/test_gpt_plan.c ios/partition/gpt_plan.c -o "$out/test_gpt_plan"

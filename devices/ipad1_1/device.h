@@ -20,6 +20,9 @@
 #define HELPERS {"/usr/libexec/ipad-bootloader-helper", "/usr/libexec/nerves-ipad1-helper", \
                  "/usr/libexec/k48ap-buildroot-helper"}
 
+/* The helper that starts a payload file and reads partitions, whatever the configuration names. */
+#define RAM_HELPER "/usr/libexec/ipad-bootloader-helper"
+
 /* Other launchers, each starting the system it knows in a partition that is not ext4: the
  * partition's name, the program (its "boot" and "request" commands), the menu's title.
  * When the program is installed, that partition is a system the menu offers. */

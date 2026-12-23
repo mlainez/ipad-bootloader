@@ -11,6 +11,10 @@
  *   systems  the Linux systems the helper finds on the flash
  *   stop     keep iOS up: ends the daemon's escape window in bootloader mode
  *   boot [N] reset the failure count and start Linux now (system N: its partition)
+ *   ram FILE start the payload FILE from RAM, once; no partition is read or changed
+ *   partitions           every partition: number, name, bytes
+ *   dump PARTITION [OFFSET BYTES]   its contents to standard output
+ *   reboot [bootloader|poweroff]    restart, staying in iOS once, or power off
  *   reset    reset the failure count and forget the used request token
  *   enable   headless iOS and automatic start from the next restart
  *   disable  the normal home screen from the next restart
@@ -107,6 +111,7 @@ extern const void *kCFRunLoopDefaultMode;
 #define STATE_DIR "/var/db/ipad-bootloader"
 #define STATE STATE_DIR "/state"
 #define LAST_SYSTEM STATE_DIR "/system"
+#define NEXT STATE_DIR "/next" /* a one-shot request made in iOS, a line as the helpers' */
 #define STOP "/var/run/ipad-boot.stop"
 #define STATUS "/var/run/ipad-boot.status"
 #define LAUNCHCTL "/bin/launchctl"
@@ -681,6 +686,12 @@ static int daemon_run(void)
     for (size_t i = 0; i < sizeof(launchers) / sizeof(launchers[0]); i++)
         if (strcmp(c.helper, launchers[i].program) && exists(launchers[i].program))
             askers[asking++] = launchers[i].program;
+    /* "ipad-boot reboot bootloader" */
+    long asked = read_text(NEXT, answer, sizeof(answer));
+    if (asked > 0) {
+        unlink(NEXT);
+        request = request_parse(&s, answer, (size_t)asked);
+    }
     for (size_t k = 0; k < asking && request == REQUEST_NONE; k++) {
         char number[12];
         char *args[] = {(char *)askers[k], "request", last && !k ? number : 0, 0};
@@ -970,6 +981,7 @@ static int stop(void)
 }
 
 static const char *argument; /* the command's argument, if any */
+static const char *argument2, *argument3; /* "dump" */
 
 static int boot(void)
 {
@@ -1003,6 +1015,84 @@ static int boot(void)
     if (code)
         say("boot: the helper did not start Linux (exit status %d); see its log", code);
     return code ? 1 : 0;
+}
+
+/* RAM_HELPER with ARGS, on this command's own input and outputs; its exit status */
+static int helper_here(char *const args[])
+{
+    char *env[] = {PATH_ENV, 0};
+    int status = 0, child = fork();
+    if (child == 0) {
+        execve(args[0], args, env);
+        _exit(127);
+    }
+    while (child > 0 && waitpid(child, &status, 0) < 0)
+        if (*__error() != EINTR)
+            return 1;
+    return child < 0 || (status & 0x7f) ? 1 : (status >> 8) & 0xff;
+}
+
+/* A payload file, once: no state changes, so the next restart starts as before. */
+static int ram(void)
+{
+    char *args[] = {RAM_HELPER, "ram", (char *)argument, 0};
+    if (!argument) {
+        out("usage: ipad-boot ram FILE, FILE a payload.bin on the iPad\n");
+        return 64;
+    }
+    boot_complete();
+    say("ram: starting %s from RAM, once", argument);
+    int code = helper_here(args);
+    if (code)
+        say("ram: not started (exit status %d)", code);
+    else
+        set_status("linux", "ipad-boot ram");
+    return code ? 1 : 0;
+}
+
+static int partitions(void)
+{
+    char *args[] = {RAM_HELPER, "partitions", 0};
+    return helper_here(args);
+}
+
+static int dump(void)
+{
+    char *args[] = {RAM_HELPER, "dump", (char *)argument, (char *)argument2, (char *)argument3, 0};
+    if (!argument) {
+        out("usage: ipad-boot dump PARTITION [OFFSET BYTES] > FILE, PARTITION a number or a name\n");
+        return 64;
+    }
+    return helper_here(args);
+}
+
+/* Restarts iOS, with "bootloader" staying in it once; or powers off. */
+static int restart(void)
+{
+    int off = argument && !strcmp(argument, "poweroff"), stay_once = argument && !strcmp(argument, "bootloader");
+    char *args[] = {off ? "/sbin/halt" : "/sbin/reboot", 0};
+    if (argument && !off && !stay_once) {
+        out("usage: ipad-boot reboot [bootloader|poweroff]\n");
+        return 64;
+    }
+    if (stay_once && ((mkdir(STATE_DIR, 0755) && *__error() != EEXIST) || write_file(NEXT, "bootloader\n", 11))) {
+        say("reboot: cannot write %s", NEXT);
+        return 1;
+    }
+    say("reboot: %s", off ? "powering off" : stay_once ? "restarting; iOS stays up once" : "restarting");
+    /* after this command's caller has its answer */
+    int child = fork();
+    if (child == 0) {
+        setsid();
+        int null = open("/dev/null", O_RDWR);
+        for (int fd = 0; fd < 3; fd++)
+            dup2(null, fd);
+        sleep(1);
+        sync();
+        run(args, 0, 0);
+        _exit(0);
+    }
+    return child < 0;
 }
 
 static int list(void)
@@ -1142,16 +1232,21 @@ int main(int argc, char **argv)
     } commands[] = {
         {"daemon", daemon_run}, {"console", console}, {"status", status}, {"stop", stop},
         {"boot", boot},         {"reset", reset},     {"enable", enable}, {"disable", disable},
-        {"systems", list},
+        {"systems", list},    {"ram", ram},           {"partitions", partitions},
+        {"dump", dump},       {"reboot", restart},
     };
     openlog("ipad-boot", 0x01, 3 << 3); /* LOG_PID, LOG_DAEMON */
-    if (argc == 3 && !strcmp(argv[1], "boot"))
+    if ((argc == 3 && (!strcmp(argv[1], "boot") || !strcmp(argv[1], "ram") || !strcmp(argv[1], "reboot"))) ||
+        ((argc == 3 || argc == 5) && !strcmp(argv[1], "dump")))
         argument = argv[2];
+    if (argument && argc == 5)
+        argument2 = argv[3], argument3 = argv[4];
     if (argc == 2 || argument)
         for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
             if (!strcmp(argv[1], commands[i].name))
                 return commands[i].run();
     out("usage: ipad-boot status|systems|stop|boot [N]|reset|enable|disable\n"
+        "       ipad-boot ram FILE|partitions|dump PARTITION [OFFSET BYTES]|reboot [bootloader|poweroff]\n"
         "       (daemon and console are run by launchd)\n");
     return 64;
 }

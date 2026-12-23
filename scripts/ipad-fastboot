@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""ipad-fastboot COMMAND...: the standard fastboot program on an iPad held in iOS by
+ipad-bootloader ("Autoboot stopped"), over the USB cable.
+
+    ipad-fastboot boot payload.bin              start a kernel from RAM, once; nothing is written
+    ipad-fastboot boot zImage-dtb [initramfs]   the same, from a zImage with its device tree appended
+    ipad-fastboot fetch NAME FILE               a partition into FILE
+    ipad-fastboot getvar all
+    ipad-fastboot reboot [bootloader]           restart; with bootloader, stay in iOS once
+    ipad-fastboot continue                      start the installed Linux
+    ipad-fastboot oem systems|partitions|status|poweroff
+    ipad-fastboot --serve [PORT]                only the server, for: fastboot -s tcp:127.0.0.1:PORT ...
+
+Each runs the ipad-boot command of the same purpose on the iPad, over SSH with ./install's key.
+Kernel, device tree and initramfs together: at most 8 MiB. Needs the fastboot program (package
+fastboot or android-tools) and usbmuxd. scripts/ipad-hold holds the iPad in iOS.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import threading
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "host"))
+from ipadkit import fastboot, session, state, usbmux  # noqa: E402
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        sys.stderr.write(__doc__)
+        return 0 if argv else 2
+    serve = argv[0] == "--serve"
+    program = shutil.which("fastboot")
+    if not serve and not program:
+        sys.exit("ipad-fastboot: no fastboot program (install the package fastboot or android-tools)")
+    try:
+        found = [d["udid"] for d in usbmux.devices() if os.environ.get("IPAD_UDID") in (None, "", d["udid"])]
+    except usbmux.MuxError as e:
+        sys.exit("ipad-fastboot: %s" % e)
+    if len(found) != 1:
+        sys.exit("ipad-fastboot: %s" % ("more than one iPad on USB: say which with IPAD_UDID" if found else
+                                        "no iPad in iOS on USB; scripts/ipad-hold waits for one"))
+    with open(os.path.join(ROOT, "VERSION")) as f:
+        version = f.read().strip()
+    s = session.Session(found[0], state.State(found[0]).file("known_hosts"))
+    s.batch = True
+    server = fastboot.Server(fastboot.Ipad(s), serial=found[0], version="ipad-bootloader " + version)
+    try:
+        port = server.listen(int(argv[1]) if serve and len(argv) > 1 else 5554 if serve else 0)
+        if serve:
+            print("fastboot -s tcp:127.0.0.1:%d COMMAND... (Ctrl-C to stop)" % port, flush=True)
+            server.serve()
+            return 0
+        threading.Thread(target=server.serve, daemon=True).start()
+        return subprocess.run([program, "-s", "tcp:127.0.0.1:%d" % port] + argv).returncode
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        s.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
