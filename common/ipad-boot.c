@@ -742,6 +742,17 @@ static int stop_asked(void)
     return word[0] == 'f' ? 'f' : word[0] == 's' && word[1] == 'h' ? 'h' : 's';
 }
 
+/* What starts when nobody chooses, among the LISTED systems the menu has room for: the one
+ * started last, else the first; 0 when none can start */
+static unsigned default_system(int listed)
+{
+    unsigned n = 0, last = last_system();
+    for (int i = 0, rows = 0; i < listed && rows < SCREEN_MENU_ROWS; i++)
+        if (systems[i].ok && ++rows && (!n || systems[i].n == last))
+            n = systems[i].n;
+    return n;
+}
+
 /* Bootloader mode, shown and kept, in one of two forms: a shell, with SSH, or, with FASTBOOT,
  * fastboot alone, SSH off. A fastboot command that changes something turns the first into the
  * second; "ipad-boot shell" (fastboot oem shell) and ipad-hold turn it back. LABEL: why,
@@ -904,11 +915,10 @@ static int daemon_run(void)
         return stay(hold, "nothing to boot", 0, 0);
     }
     menu_selected = 0;
+    chosen = default_system(listed);
     for (unsigned i = 0; i < menu_count; i++)
-        if (menu_system[i] == last)
+        if (menu_system[i] == chosen)
             menu_selected = i;
-    if (menu_count)
-        chosen = menu_system[menu_selected];
 
     set_status("window", "escape window open: the Home button, ipad-hold or ipad-boot stop keeps iOS up");
     note("daemon: escape window of %u s; the Home button, ipad-hold or ipad-boot stop keeps iOS up%s", c.window,
@@ -1166,12 +1176,7 @@ static int boot(void)
         }
         n = systems[found].n;
     } else {
-        /* the one the countdown would start: the last started, else the first that can */
-        unsigned last = last_system();
-        count = list_systems(c.helper);
-        for (int i = 0; i < count; i++)
-            if (systems[i].ok && (!n || systems[i].n == last))
-                n = systems[i].n;
+        n = default_system(list_systems(c.helper));
     }
     load_state(&s);
     s.failures = 0;
@@ -1403,7 +1408,7 @@ static int fastboot_var(const char *name, char *value, size_t size)
     load_config(&c);
     load_state(&s);
     if (!strcmp(name, "default-system"))
-        return snprintf(value, size, "%u", last_system()), 1;
+        return snprintf(value, size, "%u", default_system(list_systems(c.helper))), 1;
     if (!strcmp(name, "failed-starts"))
         return snprintf(value, size, "%u of %u", s.failures, c.max_failures), 1;
     if (!strcmp(name, "countdown"))
