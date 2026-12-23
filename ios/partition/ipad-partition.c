@@ -416,8 +416,9 @@ int main(int argc, char **argv)
     int data_grow = fs < data_bytes, data_odd = fs > data_bytes;
     if (data_grow)
         printf("data_grow_mib=%llu\n", (data_bytes - fs) >> 20);
-    /* whole chunks, Data keeping RESERVE_MIB free */
-    u64 from_data = free_mib > RESERVE_MIB ? (free_mib - RESERVE_MIB) >> shift << shift : 0;
+    /* whole chunks, Data keeping RESERVE_MIB free after giving up the part of a chunk it ends with */
+    u64 keep_mib = RESERVE_MIB + (((data_bytes & ((chunk_mib << 20) - 1)) + (1 << 20) - 1) >> 20);
+    u64 from_data = free_mib > keep_mib ? (free_mib - keep_mib) >> shift << shift : 0;
     u64 max = from_data > largest_free ? from_data : largest_free;
     u64 min = (MIN_MIB + chunk_mib - 1) >> shift << shift;
     printf("min_mib=%llu\nmax_mib=%llu\nmax_free_mib=%llu\nmax_data_mib=%llu\nreserve_mib=%llu\n", min, max,

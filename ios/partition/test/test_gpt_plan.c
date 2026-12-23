@@ -73,6 +73,18 @@ static void stock(unsigned long long data_last)
     headers(2);
 }
 
+/* Both copies and the CRCs made valid again after a change to the primary entries. */
+static void reseal(struct gpt_plan *plan)
+{
+    memcpy(plan->backup_entries, plan->primary_entries, GPT_SECTOR);
+    for (int copy = 0; copy < 2; ++copy) {
+        unsigned char *h = copy ? plan->backup_header : plan->primary_header;
+        put(h + 88, crc32(plan->primary_entries, h[80] * GPT_ENTRY), 4);
+        put(h + 16, 0, 4);
+        put(h + 16, crc32(h, 92), 4);
+    }
+}
+
 static void synthetic(void)
 {
     static struct gpt_plan plan;
@@ -129,8 +141,42 @@ static void synthetic(void)
     request.name = "Data";
     assert(gpt_plan_append(ph, pe, be, bh, &request, &plan) == GPT_ALREADY_PRESENT);
     request.name = "Nerves";
-    stock(aligned_last - 1);
-    assert(gpt_plan_append(ph, pe, be, bh, &request, &plan) == GPT_NOT_ALIGNED);
+
+    /* Data ending with part of a chunk, as iOS makes it: that part is given up, no more. */
+    const unsigned long long parts[] = {1, chunk / 2, chunk - 1};
+    for (unsigned i = 0; i < 3; ++i) {
+        unsigned long long last = aligned_last - chunk + parts[i];
+        stock(last);
+        assert(gpt_plan_append(ph, pe, be, bh, &request, &plan) == GPT_OK);
+        assert(plan.new_last == last - parts[i] && plan.new_last + 1 - plan.new_first == request.sectors);
+        assert(plan.new_first == plan.data_last_after + 1 && (plan.new_first - DATA_FIRST) % chunk == 0);
+        assert(gpt_plan_check(ph, pe, be, bh, GPT_CHANGE_APPEND, &plan) == GPT_OK);
+        /* the check refuses a plan that leaves Data unaligned, or gives up a chunk or more */
+        static struct gpt_plan bad;
+        struct gpt_table t;
+        const int moves[][2] = {{-1, 0}, {-1, -1}, {0, -1}, {1, 1}};
+        for (unsigned m = 0; m < 4; ++m) {
+            bad = plan;
+            bad.data_last_after += moves[m][0];
+            bad.new_first = bad.data_last_after + 1;
+            bad.new_last += moves[m][1];
+            put(bad.primary_entries + GPT_ENTRY + 40, bad.data_last_after, 8);
+            put(bad.primary_entries + 2 * GPT_ENTRY + 32, bad.new_first, 8);
+            put(bad.primary_entries + 2 * GPT_ENTRY + 40, bad.new_last, 8);
+            reseal(&bad);
+            assert(gpt_read(bad.primary_header, bad.primary_entries, bad.backup_entries, bad.backup_header, &t) == GPT_OK);
+            assert(gpt_plan_check(ph, pe, be, bh, GPT_CHANGE_APPEND, &bad) == GPT_PLAN_INVALID);
+        }
+        bad = plan;
+        bad.data_last_after -= chunk;
+        bad.new_first -= chunk;
+        bad.new_last -= chunk;
+        put(bad.primary_entries + GPT_ENTRY + 40, bad.data_last_after, 8);
+        put(bad.primary_entries + 2 * GPT_ENTRY + 32, bad.new_first, 8);
+        put(bad.primary_entries + 2 * GPT_ENTRY + 40, bad.new_last, 8);
+        reseal(&bad);
+        assert(gpt_plan_check(ph, pe, be, bh, GPT_CHANGE_APPEND, &bad) == GPT_PLAN_INVALID);
+    }
 
     /* Other partitions after Data, in any number, are carried over unchanged. */
     low_last = aligned_last - 16 * chunk;

@@ -238,7 +238,7 @@ enum gpt_error gpt_plan_append(const unsigned char primary_header[GPT_SECTOR],
     struct gpt_table table;
     unsigned char *entry;
     unsigned name_length, count;
-    unsigned long long chunk = gpt_chunk_sectors(primary_header);
+    unsigned long long chunk = gpt_chunk_sectors(primary_header), tail;
     enum gpt_error error = gpt_read(primary_header, primary_entries, backup_entries, backup_header, &table);
     if (error)
         return error;
@@ -256,14 +256,15 @@ enum gpt_error gpt_plan_append(const unsigned char primary_header[GPT_SECTOR],
             return GPT_BAD_REQUEST;
     plan->data_first = table.entry[1].first;
     plan->data_last_before = table.entry[1].last;
-    if ((plan->data_last_before + 1 - plan->data_first) & (chunk - 1))
-        return GPT_NOT_ALIGNED;
+    /* iOS makes Data run to the end of the disk, part of a chunk included. A partition after it
+     * must start on a chunk of Data's, so that part stays unused, past the new one. */
+    tail = (plan->data_last_before + 1 - plan->data_first) & (chunk - 1);
     /* Leave Data at least as large as the partition taken from it. */
-    if (request->sectors > (plan->data_last_before + 1 - plan->data_first) >> 1)
+    if (request->sectors > (plan->data_last_before + 1 - plan->data_first - tail) >> 1)
         return GPT_BAD_REQUEST;
-    plan->data_last_after = plan->data_last_before - request->sectors;
+    plan->data_last_after = plan->data_last_before - tail - request->sectors;
     plan->new_first = plan->data_last_after + 1;
-    plan->new_last = plan->data_last_before;
+    plan->new_last = plan->data_last_after + request->sectors;
 
     copy(plan->primary_entries, primary_entries, GPT_SECTOR);
     put64(plan->primary_entries + GPT_ENTRY + 40, plan->data_last_after);
@@ -492,7 +493,9 @@ enum gpt_error gpt_plan_check(const unsigned char primary_header[GPT_SECTOR],
         if (!same(a, b, 40) || !same(a + 48, b + 48, GPT_ENTRY - 48) || new.entry[1].first != old.entry[1].first)
             return GPT_PLAN_INVALID;
         if (change == GPT_CHANGE_APPEND) {
-            if (after >= before || (before - after) & (chunk - 1))
+            /* whole chunks; only the new partition and less than a chunk are given up */
+            if (after >= before || (after + 1 - new.entry[1].first) & (chunk - 1) || plan->new_last > before ||
+                before - plan->new_last >= chunk)
                 return GPT_PLAN_INVALID;
         } else if (change == GPT_CHANGE_REMOVE) {
             if (after != before && !(plan->new_first == before + 1 && after == plan->new_last))
@@ -536,7 +539,6 @@ const char *gpt_error_text(enum gpt_error error)
     case GPT_UNEXPECTED_LAYOUT: return "the second partition is not Data, or the table is full";
     case GPT_ALREADY_PRESENT: return "a partition with that name already exists";
     case GPT_BAD_REQUEST: return "the requested partition is not valid for this disk";
-    case GPT_NOT_ALIGNED: return "the Data partition is not a whole number of LwVM chunks";
     case GPT_NOT_FOUND: return "no partition has that name";
     case GPT_PROTECTED: return "System and Data are iOS's own and are never removed";
     case GPT_NO_ROOM: return "no free range is large enough";
