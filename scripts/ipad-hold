@@ -3,7 +3,8 @@
 """ipad-hold: keep an iPad running ipad-bootloader in iOS (bootloader mode) instead of starting
 Linux. Run it, then connect the iPad over USB or power it on: as soon as its boot countdown
 starts, the iPad stays in iOS, and this prints its answer and exits. Over Wi-Fi it does
-nothing: the iPad listens only where usbmux, the USB cable, reaches.
+nothing: the iPad listens only where usbmux, the USB cable, reaches. IPAD_UDID picks one of
+several.
 
 Needs usbmuxd (built into macOS; on Linux, the usbmuxd package). Then: scripts/ipad-ssh
 """
@@ -40,9 +41,12 @@ def main():
     print("ipad-hold: waiting for an iPad in iOS on USB; connect it, power it on, or restart it from "
           "Linux (Ctrl-C to give up)", flush=True)
     said = False
+    want = os.environ.get("IPAD_UDID")
     while True:
         try:
             for device in usbmux.devices():
+                if want and device["udid"] != want:
+                    continue
                 if not said:
                     print("ipad-hold: iPad found on USB; waiting for its boot countdown")
                     said = True
