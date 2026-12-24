@@ -237,6 +237,9 @@ def connect(ctx):
         ui.warn("sshd has only SHA-1 RSA and DSA host keys, which current SSH clients refuse")
         if ui.ask("Give sshd an ed25519 host key (checked with sshd -t before it is used)?", True):
             s.run(ADD_HOST_KEY)
+            s.trust(s.text("cat /etc/ssh/ssh_host_ed25519_key.pub"))
+            if s.run("true", check=False).returncode != 0:
+                ui.stop("sshd has a new host key, but this computer cannot log in with it")
             ui.ok("sshd has an ed25519 host key (the original config is kept as sshd_config.ipad-bootloader)")
 
     hashed = _sh(ctx, "awk -F: '$1 == \"root\" { print $2 }' /etc/master.passwd", check=False)
@@ -595,12 +598,19 @@ def trial_boot(ctx):
     ui.info("Now restart the iPad from Linux (reboot), or hold Home and Sleep for 10 seconds.\n"
             "Waiting for iOS to come back on USB...")
     end = time.time() + 900
+    why = b""
     while time.time() < end:
-        if not _gone_from_usb(ctx) and ctx.s.run("true", check=False, timeout=20).returncode == 0:
-            break
+        if not _gone_from_usb(ctx):
+            r = ctx.s.run("true", check=False, timeout=20)
+            if r.returncode == 0:
+                break
+            why = r.stderr
+            if b"Host key verification failed" in why:
+                ui.stop("iOS is back on USB, but SSH refuses its host key: %s" % why.decode(errors="replace").strip())
         time.sleep(3)
     else:
-        ui.stop("iOS did not come back within 15 minutes; run ./install again once it has")
+        ui.stop("iOS did not come back within 15 minutes; run ./install again once it has. %s" %
+                why.decode(errors="replace").strip())
     ui.ok("iOS is back")
     ctx.state.set("trial_ok", ctx.state.get("system_sha256"))
 

@@ -216,6 +216,15 @@ class HostKey(unittest.TestCase):
             self.assertTrue(self.read(d, "ssh_host_ed25519_key.pub").startswith("ssh-ed25519 "))
 
 
+class Trust(unittest.TestCase):
+    def test_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            hosts = os.path.join(d, "known_hosts")
+            session.Session("abc", hosts).trust("ssh-ed25519 AAAA root@somewhere\n")
+            with open(hosts) as f:
+                self.assertEqual(f.read(), "ipad-abc ssh-ed25519 AAAA\n")
+
+
 class Formats(unittest.TestCase):
     def test_every_format_gets_its_values(self):
         """"..." % (a, b) and "..." % ((a,) * n) in the host tools: as many values as places"""

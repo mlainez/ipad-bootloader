@@ -91,6 +91,13 @@ class Session:
         """COMMAND with the terminal attached (for passwd). Its exit status."""
         return subprocess.run(self._ssh()[:1] + ["-t"] + self._ssh()[2:] + [command], env=self.env).returncode
 
+    def trust(self, public_key):
+        """Expect the host key PUBLIC_KEY ("type base64 ...", read over this session) from the next
+        connection on. SSH refuses a host whose key type is new next to a known one."""
+        with open(self.known_hosts, "a") as f:
+            f.write("ipad-%s %s\n" % (self.udid, " ".join(public_key.split()[:2])))
+        self.close()
+
     def push(self, local, remote_dir):
         """LOCAL copied into REMOTE_DIR under a name made from its contents (iOS kills a signed
         program rewritten in place), checked; its path on the iPad."""

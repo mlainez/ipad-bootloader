@@ -8,7 +8,7 @@
 here=$(cd "$(dirname "$0")" && pwd)
 key=${XDG_CONFIG_HOME:-$HOME/.config}/ipad-bootloader/id_ed25519
 # shellcheck disable=SC2086
-set --  -o ProxyCommand="$here/usbmux-connect 22" -o HostKeyAlias=ipad-usb ${IPAD_SSH_OPTIONS:-} root@ipad "$@"
+set --  -o ProxyCommand="$here/usbmux-connect 22" -o HostKeyAlias="ipad-usb${IPAD_UDID:+-$IPAD_UDID}" ${IPAD_SSH_OPTIONS:-} root@ipad "$@"
 if [ -f "$key" ]; then
     exec ssh -i "$key" "$@"
 fi
