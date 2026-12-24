@@ -148,6 +148,22 @@ class Unlisted(unittest.TestCase):
         self.assertEqual(self.found([], {"a": 4762}, set()), [])
         self.assertEqual(self.found([], {}, {1}), [])
 
+    def test_a_listed_one_needs_no_search(self):
+        listed = {"DeviceList": [{"DeviceID": 4, "Properties": {
+            "ConnectionType": "USB", "SerialNumber": "a", "ProductID": 4762}}]}
+        with unittest.mock.patch.object(usbmux, "_open"), \
+             unittest.mock.patch.object(usbmux, "_message", lambda s, d: listed), \
+             unittest.mock.patch.object(usbmux, "_unlisted", return_value=[{"id": 5, "udid": "b"}]) as search:
+            self.assertEqual([d["id"] for d in usbmux.devices("a")], [4])
+            search.assert_not_called()
+            self.assertEqual([d["id"] for d in usbmux.devices("b")], [5])
+            self.assertEqual([d["id"] for d in usbmux.devices()], [4, 5])
+
+    def test_one_that_does_not_answer(self):
+        with unittest.mock.patch.object(usbmux, "_open"), \
+             unittest.mock.patch.object(usbmux, "_message", side_effect=TimeoutError):
+            self.assertFalse(usbmux._answers(1))
+
     def test_sysfs(self):
         with tempfile.TemporaryDirectory() as top:
             for name, vendor, product, serial in (("1-1", "05ac", "129a", "a"), ("1-2", "05ac", "024f", "k"),

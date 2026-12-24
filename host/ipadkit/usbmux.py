@@ -17,6 +17,7 @@ SOCKET = os.environ.get("USBMUXD_SOCKET_ADDRESS", "/var/run/usbmuxd")
 SOCKETS = [SOCKET] if "USBMUXD_SOCKET_ADDRESS" in os.environ else [SOCKET, "/run/host/run/usbmuxd"]
 SYSFS = "/sys/bus/usb/devices"
 LOCKDOWN_PORT = 62078
+PROBE_SECONDS = 2    # an iPad asleep in iOS takes usbmuxd's connection and does not answer
 MAX_ID = 64     # usbmuxd numbers devices from 1, and starts again when the last one leaves
 _BASE = {"ClientVersionString": "ipad-bootloader", "ProgName": "ipad-bootloader"}
 
@@ -89,8 +90,11 @@ def _answers(device_id):
     """True when usbmuxd reaches lockdownd, which every iOS device runs, on DEVICE_ID."""
     s = _open()
     try:
+        s.settimeout(PROBE_SECONDS)
         return _message(s, {"MessageType": "Connect", "DeviceID": device_id,
                             "PortNumber": socket.htons(LOCKDOWN_PORT)}).get("Number") == 0
+    except TimeoutError:
+        return False
     finally:
         s.close()
 
@@ -111,8 +115,9 @@ def _unlisted(listed):
     return [{"id": found[0], "udid": missing[0][0], "product_id": missing[0][1]}]
 
 
-def devices():
-    """The devices attached over USB: [{'id': n, 'udid': ..., 'product_id': ...}]."""
+def devices(udid=None):
+    """The devices attached over USB: [{'id': n, 'udid': ..., 'product_id': ...}]. With UDID, only
+    that one, found without a look for hidden ones when usbmuxd lists it."""
     s = _open()
     try:
         found = _message(s, {"MessageType": "ListDevices"}).get("DeviceList", [])
@@ -123,14 +128,15 @@ def devices():
         p = d.get("Properties", {})
         if p.get("ConnectionType") == "USB":
             out.append({"id": d["DeviceID"], "udid": p.get("SerialNumber", ""), "product_id": p.get("ProductID")})
-    return out + _unlisted(out)
+    if udid and any(d["udid"] == udid for d in out):
+        return [d for d in out if d["udid"] == udid]
+    out += _unlisted(out)
+    return [d for d in out if not udid or d["udid"] == udid]
 
 
 def connect(port, udid=None):
     """A socket connected to TCP PORT of the device UDID (or the only one attached)."""
-    found = devices()
-    if udid:
-        found = [d for d in found if d["udid"] == udid]
+    found = devices(udid)
     if not found:
         raise MuxError("no iPad on USB" + (" with UDID %s" % udid if udid else ""))
     if len(found) > 1:

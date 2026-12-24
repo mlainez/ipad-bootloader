@@ -86,7 +86,7 @@ def restart(ctx, why):
 
 def _on_usb(ctx):
     try:
-        return any(d["udid"] == ctx.udid for d in usbmux.devices())
+        return bool(usbmux.devices(ctx.udid))
     except (usbmux.MuxError, OSError):
         return False
 
@@ -565,7 +565,7 @@ def linux_system(ctx):
 
 def _gone_from_usb(ctx):
     try:
-        return all(d["udid"] != ctx.udid for d in usbmux.devices())
+        return not usbmux.devices(ctx.udid)
     except usbmux.MuxError:
         return True
 

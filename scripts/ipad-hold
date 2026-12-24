@@ -44,9 +44,7 @@ def main():
     want = os.environ.get("IPAD_UDID")
     while True:
         try:
-            for device in usbmux.devices():
-                if want and device["udid"] != want:
-                    continue
+            for device in usbmux.devices(want):
                 if not said:
                     print("ipad-hold: iPad found on USB; waiting for its boot countdown")
                     said = True
