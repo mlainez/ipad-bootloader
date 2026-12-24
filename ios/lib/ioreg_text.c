@@ -28,6 +28,8 @@ extern void free(void *);
 extern int snprintf(char *, unsigned long, const char *, ...);
 
 #define UTF8 0x08000100U
+
+unsigned long ioreg_value_size = 256;
 #define NUMBER_SINT64 4
 
 struct text {
@@ -87,7 +89,8 @@ static void dictionary(struct text *t, CFTypeRef dict, const char *prefix, int d
 
 static void entry(struct text *t, const char *prefix, const char *key, CFTypeRef v, int depth)
 {
-    char s[256], sub[160];
+    static char s[4096];
+    char sub[160];
     if (CFGetTypeID(v) == CFArrayGetTypeID()) {
         long n = CFArrayGetCount(v);
         char count_key[112];
@@ -102,7 +105,7 @@ static void entry(struct text *t, const char *prefix, const char *key, CFTypeRef
         }
         return;
     }
-    if (value_text(v, s, sizeof(s)))
+    if (value_text(v, s, ioreg_value_size < sizeof(s) ? ioreg_value_size : sizeof(s)))
         add(t, prefix, key, s);
 }
 

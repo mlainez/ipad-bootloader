@@ -14,6 +14,7 @@ int main(int argc, char **argv)
     unsigned long n = 0;
     if (argc != 2)
         return 2;
+    ioreg_value_size = 4096;
     if (ioreg_text(argv[1], text, sizeof(text)))
         return 1;
     while (text[n])
