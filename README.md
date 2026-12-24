@@ -206,6 +206,8 @@ sudo udevadm control --reload
   countdown. `scripts/ipad-log` shows what happened. After three failed starts iOS stays up.
 - **The Apple logo stays for more than two minutes:** hold Home and Sleep for 10 seconds; the next
   start is normal.
+- **The screen stays black instead of starting Linux:** press Home once. iOS sleeps for a moment
+  during the handover, and very rarely its timed wake does not come; Home wakes it, and Linux starts.
 - **SSH is refused:** the iPad is in fastboot mode; run `fastboot oem shell`.
 - **Back to a normal iPad:** `scripts/ipad-ssh ipad-boot disable`, then restart. Removing the
   package does the same: `scripts/ipad-ssh dpkg -r local.ipad-bootloader.ipad1`. `./partition
