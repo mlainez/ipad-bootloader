@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Host tests of ipadkit's pure parts: the GPT parser on a table made here, the flash check
 against the profile, and the device descriptions."""
+import ast
+import glob
 import os
+import re
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -178,6 +183,67 @@ class Stream(unittest.TestCase):
     def test_command_that_stops_reading(self):
         r, _ = self.stream("echo full; exit 1", 3 << 20)
         self.assertEqual((r.returncode, r.stdout), (1, b"full\n"))
+
+
+class HostKey(unittest.TestCase):
+    """The commands that give sshd an ed25519 host key, run in a folder here with a stand-in sshd."""
+    CONFIG = "Port 22\nHostKey /etc/ssh/ssh_host_rsa_key\n"
+
+    def run_in(self, d, sshd_status):
+        sshd = os.path.join(d, "sshd")
+        with open(sshd, "w") as f:
+            f.write("#!/bin/sh\nexit %d\n" % sshd_status)
+        os.chmod(sshd, 0o755)
+        script = steps.ADD_HOST_KEY.replace("cd /etc/ssh\n", "cd %s\n" % d).replace("/usr/sbin/sshd", sshd)
+        return subprocess.run(["sh", "-c", script], capture_output=True).returncode
+
+    def read(self, d, name):
+        with open(os.path.join(d, name)) as f:
+            return f.read()
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+    def test_add(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "sshd_config"), "w") as f:
+                f.write(self.CONFIG)
+            # refused by sshd: the config in use stays; the next run still adds the key
+            self.assertNotEqual(self.run_in(d, 1), 0)
+            self.assertEqual(self.read(d, "sshd_config"), self.CONFIG)
+            self.assertEqual(self.run_in(d, 0), 0)
+            self.assertEqual(self.read(d, "sshd_config"),
+                             "HostKey /etc/ssh/ssh_host_ed25519_key\n" + self.CONFIG)
+            self.assertEqual(self.read(d, "sshd_config.ipad-bootloader"), self.CONFIG)
+            self.assertTrue(self.read(d, "ssh_host_ed25519_key.pub").startswith("ssh-ed25519 "))
+
+
+class Formats(unittest.TestCase):
+    def test_every_format_gets_its_values(self):
+        """"..." % (a, b) and "..." % ((a,) * n) in the host tools: as many values as places"""
+        def size(node):
+            if isinstance(node, ast.Tuple):
+                return len(node.elts)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult) and isinstance(node.right, ast.Constant):
+                left = size(node.left)
+                return left and left * node.right.value
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                left, right = size(node.left), size(node.right)
+                return left and right and left + right
+            return None
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        checked = 0
+        for path in glob.glob(os.path.join(root, "host/ipadkit/*.py")) + [os.path.join(root, n) for n in
+                                                                          ("install", "partition", "flash")]:
+            with open(path) as f:
+                tree = ast.parse(f.read())
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and
+                        isinstance(node.left, ast.Constant) and isinstance(node.left.value, str)):
+                    values = size(node.right)
+                    if values is not None:
+                        places = len(re.findall(r"%[-+0 #]*\d*(?:\.\d+)?[a-zA-Z]", node.left.value.replace("%%", "")))
+                        self.assertEqual(places, values, "%s:%d" % (path, node.lineno))
+                        checked += 1
+        self.assertGreater(checked, 20)
 
 
 if __name__ == "__main__":

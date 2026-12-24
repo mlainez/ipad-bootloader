@@ -17,6 +17,16 @@ import urllib.request
 from . import REPO, device, flash, gpt, ipsw, parts, session, ui, usbmux
 
 TOOLS = "/var/root/.ipad-bootloader"
+# sshd_config is replaced only once sshd accepts the new one; sshd needs its full path for -t
+ADD_HOST_KEY = """set -e
+cd /etc/ssh
+[ -f ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f ssh_host_ed25519_key
+{ echo 'HostKey /etc/ssh/ssh_host_ed25519_key'; cat sshd_config; } > sshd_config.new
+/usr/sbin/sshd -t -f sshd_config.new
+[ -f sshd_config.ipad-bootloader ] || cp -p sshd_config sshd_config.ipad-bootloader
+chmod 644 sshd_config.new
+mv sshd_config.new sshd_config
+"""
 ALPINE = "/smx7MYTQIi2M"        # the DES hash of "alpine", the jailbreak's root password
 MIN_BATTERY = 50
 DATA_RESERVE_MB = 1024          # what iOS Data keeps free whatever the Linux partition takes
@@ -220,16 +230,13 @@ def connect(ctx):
             ui.stop("the key was added but is not accepted")
         ui.ok("this computer's key is accepted")
 
-    if s.run("test -f /etc/ssh/ssh_host_ed25519_key", check=False).returncode == 0:
+    if s.run("grep -q '^HostKey .*/ssh_host_ed25519_key' /etc/ssh/sshd_config && "
+             "test -f /etc/ssh/ssh_host_ed25519_key", check=False).returncode == 0:
         ui.ok("sshd has an ed25519 host key")
     else:
         ui.warn("sshd has only SHA-1 RSA and DSA host keys, which current SSH clients refuse")
         if ui.ask("Give sshd an ed25519 host key (checked with sshd -t before it is used)?", True):
-            conf = "/etc/ssh/sshd_config"
-            s.run("ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key && "
-                  "{ echo 'HostKey /etc/ssh/ssh_host_ed25519_key'; cat %s; } > %s.new && sshd -t -f %s.new && "
-                  "{ [ -f %s.ipad-bootloader ] || cp -p %s %s.ipad-bootloader; } && chmod 644 %s.new && "
-                  "mv %s.new %s" % ((conf,) * 11))
+            s.run(ADD_HOST_KEY)
             ui.ok("sshd has an ed25519 host key (the original config is kept as sshd_config.ipad-bootloader)")
 
     hashed = _sh(ctx, "awk -F: '$1 == \"root\" { print $2 }' /etc/master.passwd", check=False)
